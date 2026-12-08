@@ -1,0 +1,438 @@
+// Ядро «Маржи»: себестоимость, минимальная цена, советы, проверка заявок.
+// Один и тот же файл используют интерфейс, сборщик (tools/core.mjs) и исполнитель (core.mjs).
+// Правится только здесь, копии делает tools/sync.mjs.
+
+export const CORE_VERSION = 1;
+
+export const DEFAULT_SETTINGS = {
+  v: 1,
+  target: { mode: 'price', pct: 25 }, // mode: 'price' — процент от цены продажи, 'cost' — от себестоимости
+  tax: { usn: 6, vat: 0 }, // УСН «Доходы» и НДС внутри цены, в процентах
+  costMethod: 'last', // 'last' — последняя партия, 'avg' — среднее по партиям
+  extraRub: 0, // упаковка и доставка до склада Маркета, ₽ на штуку
+  boost: { mode: 'fact', pct: 0 }, // буст продаж: 'fact' — по отчёту Маркета, 'manual' — своя ставка, 'off' — не считать
+  shows: { mode: 'fact', rub: 0 }, // буст показов: ₽ на проданную штуку
+  loss: { mode: 'fact', rub: 0 }, // невыкупы и возвраты: ₽ на проданную штуку
+  undercutRub: 0, // на сколько рублей вставать ниже конкурента
+  sku: {}, // свои значения у товара: { [sku]: { targetPct, targetMode, boostPct, showsRub, extraRub, cost, hold, note } }
+};
+
+export const DEFAULT_LIMITS = {
+  v: 1,
+  stop: false, // стоп-кран: исполнитель ничего не меняет
+  maxStepPct: 15, // максимальное изменение за раз
+  minHours: 12, // как часто можно менять один товар
+  maxPerDay: 100, // сколько изменений в сутки на весь кабинет
+  approvalHours: 24, // сколько часов действует подтверждение
+  allowBelowMin: false, // разрешать цену ниже минимальной
+  blocked: [], // товары, которые не трогаем
+};
+
+export const r2 = (x) => Math.round((x + Number.EPSILON) * 100) / 100;
+export const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
+const pos = (x) => isNum(x) && x > 0;
+
+// «1 234,50 ₽» → 1234.5; пусто и мусор → null
+export function num(x) {
+  if (isNum(x)) return x;
+  if (x == null) return null;
+  const s = String(x).replace(/[\s  ₽%]/g, '').replace(',', '.');
+  if (!/^[+-]?\d+(\.\d+)?$/.test(s)) return null;
+  return parseFloat(s);
+}
+
+// ---------- себестоимость ----------
+// Партия: { id, date, name, cur, rates: {USD: 92.1}, items: [{ sku, qty, price, weight }], expenses: [{ name, amount, cur }], alloc }
+// price — цена за штуку в валюте партии. alloc: как делить расходы — 'value' | 'qty' | 'weight'.
+
+export function rateOf(batch, cur) {
+  if (!cur || cur === 'RUB') return 1;
+  const r = batch.rates?.[cur];
+  return pos(r) ? r : null;
+}
+
+export function batchErrors(b) {
+  const e = [];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(b.date || '')) e.push('Укажите дату закупки');
+  if (!b.items?.length) e.push('Добавьте хотя бы один товар');
+  const seen = new Set();
+  for (const it of b.items || []) {
+    if (!it.sku) e.push('У товара не выбран SKU');
+    else if (seen.has(it.sku)) e.push(`Товар ${it.sku} добавлен дважды`);
+    seen.add(it.sku);
+    if (!pos(it.qty) || !Number.isInteger(it.qty)) e.push(`${it.sku || 'Товар'}: количество должно быть целым и больше нуля`);
+    if (!isNum(it.price) || it.price < 0) e.push(`${it.sku || 'Товар'}: укажите цену за штуку`);
+  }
+  for (const x of b.expenses || []) if (!isNum(x.amount) || x.amount < 0) e.push(`Расход «${x.name || 'без названия'}»: укажите сумму`);
+  for (const c of new Set([b.cur, ...(b.expenses || []).map((x) => x.cur)])) if (rateOf(b, c) == null) e.push(`Нет курса ${c}`);
+  return e;
+}
+
+// → { goods, expenses, total, qty, items: [{ sku, qty, goodsUnit, expUnit, unit }] } в рублях
+export function batchCost(b, weights = {}) {
+  if (batchErrors(b).length) return null;
+  const k = rateOf(b, b.cur);
+  const rows = b.items.map((it) => ({ sku: it.sku, qty: it.qty, goods: it.qty * it.price * k, w: (it.weight || weights[it.sku] || 0) * it.qty }));
+  const goods = rows.reduce((s, r) => s + r.goods, 0);
+  const qty = rows.reduce((s, r) => s + r.qty, 0);
+  const exp = (b.expenses || []).reduce((s, x) => s + x.amount * rateOf(b, x.cur), 0);
+  let alloc = b.alloc || 'value';
+  if (alloc === 'weight' && rows.some((r) => !(r.w > 0))) alloc = 'value'; // вес известен не у всех — делим по стоимости
+  if (alloc === 'value' && !(goods > 0)) alloc = 'qty';
+  const base = { value: (r) => r.goods / goods, qty: (r) => r.qty / qty, weight: (r) => r.w / rows.reduce((s, x) => s + x.w, 0) }[alloc];
+  return {
+    goods: r2(goods), expenses: r2(exp), total: r2(goods + exp), qty, alloc,
+    items: rows.map((r) => {
+      const e = exp * base(r);
+      return { sku: r.sku, qty: r.qty, goodsUnit: r2(r.goods / r.qty), expUnit: r2(e / r.qty), unit: r2((r.goods + e) / r.qty) };
+    }),
+  };
+}
+
+// Себестоимость товара и откуда она взялась.
+export function costOf(sku, { batches = [], settings = DEFAULT_SETTINGS, weights = {}, product } = {}) {
+  const own = settings.sku?.[sku]?.cost;
+  if (pos(own)) return { value: own, src: 'manual', label: 'задана вручную' };
+  const list = batches
+    .filter((b) => b.items?.some((i) => i.sku === sku))
+    .map((b) => ({ b, c: batchCost(b, weights) }))
+    .filter((x) => x.c)
+    .sort((a, z) => (a.b.date < z.b.date ? 1 : a.b.date > z.b.date ? -1 : 0));
+  if (list.length) {
+    const pick = (x) => x.c.items.find((i) => i.sku === sku);
+    if (settings.costMethod === 'avg' && list.length > 1) {
+      let q = 0, s = 0;
+      for (const x of list) { const i = pick(x); q += i.qty; s += i.qty * i.unit; }
+      return { value: r2(s / q), src: 'avg', label: `среднее по ${list.length} партиям` };
+    }
+    const i = pick(list[0]);
+    return { value: i.unit, src: 'batch', label: `партия от ${list[0].b.date.split('-').reverse().join('.')}`, batchId: list[0].b.id };
+  }
+  const m = (product?.marketCost || 0) + (product?.marketExtra || 0);
+  if (m > 0) return { value: m, src: 'market', label: 'из кабинета Маркета' };
+  return null;
+}
+
+// ---------- услуги Маркета ----------
+// Услуга: { type, kind: 'pct' | 'rub' | 'lin', value, add, min, max }. 'lin' — линейно: add + value% от цены.
+export const FEE_NAMES = {
+  FEE: 'Размещение на витрине',
+  AGENCY_COMMISSION: 'Приём платежа',
+  PAYMENT_TRANSFER: 'Перевод платежа',
+  DELIVERY_TO_CUSTOMER: 'Доставка покупателю',
+  CROSSREGIONAL_DELIVERY: 'Доставка между регионами',
+  EXPRESS_DELIVERY: 'Экспресс-доставка',
+  SORTING: 'Обработка заказа',
+  MIDDLE_MILE: 'Средняя миля',
+  ITEM_BOOKING: 'Бронирование товара',
+};
+
+export function feeAt(f, price) {
+  let v = f.kind === 'rub' ? f.value : (price * f.value) / 100 + (f.add || 0);
+  if (isNum(f.min)) v = Math.max(v, f.min);
+  if (isNum(f.max)) v = Math.min(v, f.max);
+  return Math.max(0, v);
+}
+
+// Ответ калькулятора Маркета для двух цен → услуги, которые можно пересчитать для любой цены.
+// Если параметры тарифа не сходятся с суммой, берём прямую через две точки.
+export function normalizeFees(t1, p1, t2, p2) {
+  const group = (ts) => {
+    const g = {};
+    for (const t of ts || []) if (isNum(t.amount)) (g[t.type] ||= []).push(t);
+    return g;
+  };
+  const g1 = group(t1), g2 = group(t2);
+  const out = [];
+  for (const type of Object.keys(g1)) {
+    // у одной услуги бывает несколько тарифов (например, по способу отгрузки) — берём самый дорогой, чтобы минимум был с запасом
+    const a = g1[type].reduce((m, t) => (t.amount > m.amount ? t : m));
+    const par = Object.fromEntries((a.parameters || []).map((p) => [p.name, p.value]));
+    const val = num(par.value);
+    const f = { type, variants: g1[type].length };
+    if (par.valueType === 'relative' && val != null) Object.assign(f, { kind: 'pct', value: val, min: num(par.minValue), max: num(par.maxValue) });
+    else Object.assign(f, { kind: 'rub', value: a.amount });
+    for (const k of ['min', 'max']) if (f[k] == null) delete f[k];
+    const b = g2[type]?.reduce((m, t) => (t.amount > m.amount ? t : m));
+    const ok = (p, amt) => Math.abs(feeAt(f, p) - amt) <= Math.max(1, amt * 0.01);
+    if (b && p2 !== p1 && !(ok(p1, a.amount) && ok(p2, b.amount))) {
+      const k = ((b.amount - a.amount) / (p2 - p1)) * 100;
+      out.push({ type, variants: f.variants, kind: 'lin', value: k, add: a.amount - (p1 * k) / 100 });
+    } else out.push(f);
+  }
+  return out;
+}
+
+// ---------- условия расчёта для товара ----------
+const mix = (own, mode, manual, fact) => {
+  if (isNum(own)) return { value: own, src: 'own' };
+  if (mode === 'manual') return { value: manual || 0, src: 'manual' };
+  if (mode === 'off') return { value: 0, src: 'off' };
+  return isNum(fact) ? { value: fact, src: 'fact' } : { value: 0, src: 'none' };
+};
+
+export function termsOf(product, settings = DEFAULT_SETTINGS) {
+  const s = { ...DEFAULT_SETTINGS, ...settings };
+  const o = s.sku?.[product.sku] || {};
+  return {
+    mode: o.targetMode || s.target.mode,
+    pct: isNum(o.targetPct) ? o.targetPct : s.target.pct,
+    usn: s.tax.usn || 0,
+    vat: s.tax.vat || 0,
+    extra: isNum(o.extraRub) ? o.extraRub : s.extraRub || 0,
+    boost: mix(o.boostPct, s.boost.mode, s.boost.pct, product.fact?.boostPct),
+    shows: mix(o.showsRub, s.shows.mode, s.shows.rub, product.fact?.showsRub),
+    loss: mix(undefined, s.loss.mode, s.loss.rub, product.fact?.lossRub),
+  };
+}
+
+// доля цены, которая уходит в налоги
+export function taxShare(usn, vat) {
+  const v = vat > 0 ? vat / (100 + vat) : 0;
+  return v + (1 - v) * (usn / 100);
+}
+
+// Разбор цены по статьям. fees — услуги одной модели работы.
+export function breakdown(price, cost, fees, t) {
+  const rows = (fees || []).map((f) => ({ id: f.type, name: FEE_NAMES[f.type] || f.type, sum: r2(feeAt(f, price)), group: 'market' }));
+  const add = (id, name, sum, group) => { if (sum > 0.004) rows.push({ id, name, sum: r2(sum), group }); };
+  add('boost', 'Буст продаж', (price * t.boost.value) / 100, 'promo');
+  add('shows', 'Буст показов', t.shows.value, 'promo');
+  add('loss', 'Невыкупы и возвраты', t.loss.value, 'market');
+  add('extra', 'Упаковка и доставка до склада', t.extra, 'own');
+  const vat = t.vat > 0 ? (price * t.vat) / (100 + t.vat) : 0;
+  add('vat', 'НДС', vat, 'tax');
+  add('usn', 'УСН', ((price - vat) * t.usn) / 100, 'tax');
+  const spent = rows.reduce((s, x) => s + x.sum, 0);
+  const profit = r2(price - cost - spent);
+  return { price, cost, rows, spent: r2(spent), profit, pctPrice: price > 0 ? (profit / price) * 100 : 0, pctCost: cost > 0 ? (profit / cost) * 100 : 0 };
+}
+
+function gap(price, cost, fees, t) {
+  let x = price - cost - t.extra - t.shows.value - t.loss.value - (price * t.boost.value) / 100 - price * taxShare(t.usn, t.vat);
+  for (const f of fees || []) x -= feeAt(f, price);
+  return x - (t.mode === 'cost' ? (cost * t.pct) / 100 : (price * t.pct) / 100);
+}
+
+const MAX_PRICE = 10_000_000;
+
+// Минимальная цена в целых рублях, при которой цель по прибыли выполняется. null — цель недостижима.
+export function minPrice(cost, fees, t) {
+  if (!pos(cost)) return null;
+  if (gap(MAX_PRICE, cost, fees, t) < 0) return null;
+  let lo = 0, hi = MAX_PRICE;
+  while (hi - lo > 1) {
+    const m = Math.floor((lo + hi) / 2);
+    if (gap(m, cost, fees, t) >= -1e-6) hi = m; else lo = m;
+  }
+  return hi;
+}
+
+const without = (t, ...keys) => ({ ...t, ...Object.fromEntries(keys.map((k) => [k, { value: 0, src: 'off' }])) });
+
+// Полный расчёт товара. Если товар продаётся по нескольким моделям, минимум берём по самой дорогой.
+export function calc(product, ctx) {
+  const t = termsOf(product, ctx.settings);
+  const cost = costOf(product.sku, { ...ctx, product });
+  const models = Object.entries(product.fees || {}).filter(([, f]) => f?.length);
+  const out = { sku: product.sku, terms: t, cost, min: null, minNoPromo: null, minBoost: null, zero: null, model: null, fees: null, now: null };
+  if (!cost) return { ...out, why: 'cost' };
+  if (!models.length) return { ...out, why: 'fees' };
+  const worst = (tt) => {
+    let best = { p: 0, m: null };
+    for (const [m, f] of models) {
+      const p = minPrice(cost.value, f, tt);
+      if (p == null) return { p: null, m };
+      if (p > best.p) best = { p, m };
+    }
+    return best;
+  };
+  const full = worst(t);
+  out.min = full.p;
+  out.model = full.m;
+  out.fees = product.fees[full.m];
+  out.minNoPromo = worst(without(t, 'boost', 'shows')).p;
+  out.minBoost = worst(without(t, 'shows')).p;
+  // цена, при которой ноль: ниже неё каждая продажа в убыток
+  out.zero = worst({ ...t, pct: 0 }).p;
+  if (full.p == null) out.why = 'target';
+  if (pos(product.price)) out.now = breakdown(product.price, cost.value, out.fees, t);
+  return out;
+}
+
+// ---------- совет по цене ----------
+// Возвращает { action, price, title, text, level }. level: 3 — срочно, 2 — стоит сделать, 1 — к сведению, 0 — всё хорошо.
+export const rub = (x) => `${Math.round(x).toLocaleString('ru-RU').replace(/\s/g, '\u00a0')}\u00a0₽`;
+const pc = (x) => `${(Math.round(x * 10) / 10).toLocaleString('ru-RU')}%`;
+
+export function rival(product) {
+  const c = product.comp || {};
+  const list = [];
+  if (pos(c.market) && !c.marketIsUs) list.push({ price: c.market, where: c.marketShop ? `магазин «${c.marketShop}» на Маркете` : 'другой магазин на Маркете' });
+  if (!list.length && pos(c.outside)) list.push({ price: c.outside, where: c.outsideName ? `площадка «${c.outsideName}»` : 'другая площадка' });
+  if (!list.length && pos(c.lowest) && !c.marketIsUs) list.push({ price: c.lowest, where: 'лучшая цена на рынке' });
+  return list[0] || null;
+}
+
+export function advise(product, c, ctx) {
+  const s = { ...DEFAULT_SETTINGS, ...ctx.settings };
+  const price = product.price;
+  const own = s.sku?.[product.sku] || {};
+  const R = rival(product);
+  const green = pos(product.green) ? product.green : null;
+  const a = (action, level, title, text, to) => ({ action, level, title, text, price: to ? Math.round(to) : null, rival: R });
+  if (own.hold) return a('hold', 0, 'Не трогаем', 'Товар закреплён в настройках, советов по нему нет.');
+  if (!pos(price)) return a('none', 1, 'Нет цены', 'На Маркете у товара не указана цена.');
+  if (c.why === 'cost') return a('cost', 2, 'Нужна себестоимость', 'Добавьте товар в закупку или задайте себестоимость вручную.');
+  if (c.why === 'fees') return a('fees', 1, 'Нет тарифов Маркета', 'Маркет не посчитал услуги. Проверьте категорию, вес и габариты в карточке.');
+  if (c.why === 'target') return a('target', 2, 'Цель недостижима', `Комиссии, налог, продвижение и прибыль ${pc(c.terms.pct)} вместе забирают всю цену. Снизьте цель или ставку буста.`);
+  if (price < c.min) {
+    const p = c.now.profit;
+    const state = p < 0 ? `Сейчас убыток ${rub(-p)} с каждой продажи.` : `Сейчас остаётся ${rub(p)}, это ${pc(c.terms.mode === 'cost' ? c.now.pctCost : c.now.pctPrice)} вместо ${pc(c.terms.pct)}.`;
+    const alt = c.minNoPromo != null && price >= c.minNoPromo ? ' Или уберите продвижение: без него цена проходит.' : '';
+    const low = R && R.price < c.min ? ` ${cap(R.where)} продаёт за ${rub(R.price)}, это ниже вашего минимума: после повышения заказов может стать меньше.` : '';
+    return a('raise', 3, p < 0 ? 'Продаём в убыток' : 'Цена ниже минимума', `${state} Минимум с учётом продвижения – ${rub(c.min)}.${alt}${low}`, c.min);
+  }
+  if (!R) {
+    if (green && price > green && green >= c.min) return a('lower', 2, 'Можно попасть в выгодные', `Маркет считает цену выгодной до ${rub(green)}. Это выше минимума.`, green);
+    return a('ok', 0, 'Цена в порядке', 'Цен конкурентов по товару нет, минимум соблюдён.');
+  }
+  const meet = R.price - (s.undercutRub || 0);
+  if (price > R.price) {
+    if (meet >= c.min) {
+      const to = green && green >= c.min && green < meet ? green : meet;
+      const left = breakdown(to, c.cost.value, c.fees, c.terms);
+      return a('lower', 2, 'Можно догнать конкурента', `${cap(R.where)} продаёт за ${rub(R.price)}. При цене ${rub(to)} останется ${rub(left.profit)} (${pc(left.pctPrice)} от цены).`, to);
+    }
+    const left = breakdown(R.price, c.cost.value, c.fees, c.terms);
+    const alt = c.minNoPromo != null && meet >= c.minNoPromo ? ` Без продвижения минимум ${rub(c.minNoPromo)}, тогда догнать можно.` : '';
+    const what = left.profit < 0 ? `убыток ${rub(-left.profit)}` : `останется ${rub(left.profit)}`;
+    return a('wait', 1, 'За конкурентом не гнаться', `${cap(R.where)} продаёт за ${rub(R.price)}, это ниже вашего минимума. При такой цене ${what}.${alt}`);
+  }
+  // мы не дороже конкурента: есть ли запас, чтобы поднять
+  const top = green && price <= green ? Math.min(R.price, green) : R.price;
+  const up = top - (s.undercutRub || 0);
+  if (up >= price * 1.03) return a('raise', 2, 'Можно поднять', `Ближайшая цена – ${rub(R.price)} (${R.where}). До ${rub(up)} вы останетесь не дороже${green && price <= green ? ' и сохраните выгодную цену по оценке Маркета' : ''}.`, up);
+  return a('ok', 0, 'Цена в порядке', `Минимум соблюдён, вы не дороже конкурента (${rub(R.price)}).`);
+}
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+// Ближайший разрешённый шаг к цене
+export function step(from, to, limits = DEFAULT_LIMITS) {
+  const k = (limits.maxStepPct ?? DEFAULT_LIMITS.maxStepPct) / 100;
+  const lo = Math.ceil(from * (1 - k)), hi = Math.floor(from * (1 + k));
+  const p = Math.min(hi, Math.max(lo, Math.round(to)));
+  return { price: p, partial: p !== Math.round(to) };
+}
+
+// Акция: стоит ли участвовать
+export function promoVerdict(promo, product, c) {
+  const cap1 = promo.max;
+  if (c.min == null) return { ok: null, text: 'Нет минимума' };
+  if (!pos(cap1)) return { ok: product.price >= c.min, text: product.price >= c.min ? 'Можно: ограничения по цене нет' : 'Цена ниже минимума' };
+  if (cap1 < c.min) return { ok: false, text: `Не входить: нужна цена до ${rub(cap1)}, а минимум ${rub(c.min)}` };
+  const left = breakdown(Math.min(cap1, product.price || cap1), c.cost.value, c.fees, c.terms);
+  return { ok: true, price: Math.min(cap1, product.price || cap1), text: `Можно до ${rub(cap1)}, останется ${rub(left.profit)}` };
+}
+
+// ---------- проверка изменения цены ----------
+// Общая для интерфейса и исполнителя. ch: { sku, from, to, min, cost }, env: { limits, now, current, last, today, kind }
+export function checkChange(ch, env) {
+  const L = { ...DEFAULT_LIMITS, ...env.limits };
+  const e = [];
+  const back = env.kind === 'rollback';
+  if (L.stop) e.push('Включён стоп-кран');
+  if (!ch.sku) e.push('Не указан товар');
+  if (!pos(ch.to) || !Number.isInteger(ch.to)) e.push('Новая цена должна быть целым числом больше нуля');
+  if (!pos(ch.from)) e.push('Не указана прежняя цена');
+  if (e.length) return e;
+  if (L.blocked?.includes(ch.sku)) e.push('Товар в списке «не трогать»');
+  if (ch.to === ch.from) e.push('Цена не меняется');
+  if (env.current != null && env.current !== ch.from) e.push(`Цена на Маркете уже другая: ${rub(env.current)} вместо ${rub(ch.from)}`);
+  if (!back) {
+    const d = (Math.abs(ch.to - ch.from) / ch.from) * 100;
+    if (d > L.maxStepPct + 0.01) e.push(`Шаг ${pc(d)} больше разрешённых ${pc(L.maxStepPct)}`);
+    if (!L.allowBelowMin) {
+      if (!pos(ch.min)) e.push('Нет минимальной цены');
+      // поднимать цену к минимуму можно и по шагам, опускать ниже минимума нельзя
+      else if (ch.to < ch.min && ch.to < ch.from) e.push(`Ниже минимальной цены ${rub(ch.min)}`);
+    }
+    if (env.last && env.now) {
+      const h = (Date.parse(env.now) - Date.parse(env.last)) / 3600e3;
+      if (h < L.minHours) e.push(`Товар меняли ${h < 1 ? 'меньше часа' : `${Math.floor(h)} ч`} назад, можно раз в ${L.minHours} ч`);
+    }
+  }
+  if (isNum(env.today) && env.today >= L.maxPerDay) e.push(`Дневной лимит изменений исчерпан (${L.maxPerDay})`);
+  return e;
+}
+
+// ---------- проверка файла заявки от ассистента ----------
+export function parseProposal(p) {
+  const e = [];
+  if (!p || typeof p !== 'object') return { errors: ['Файл заявки не похож на JSON-объект'], items: [] };
+  if (!Array.isArray(p.items) || !p.items.length) e.push('В заявке нет списка items');
+  const items = [];
+  const seen = new Set();
+  for (const it of Array.isArray(p.items) ? p.items.slice(0, 200) : []) {
+    const x = { sku: String(it?.sku ?? ''), from: num(it?.from), to: num(it?.to), reason: String(it?.reason ?? '').slice(0, 600), links: [] };
+    for (const l of Array.isArray(it?.links) ? it.links.slice(0, 5) : []) if (/^https:\/\/[^\s"'<>]+$/.test(l)) x.links.push(l);
+    if (!x.sku || x.from == null || x.to == null) { e.push('Есть строка без sku, from или to'); continue; }
+    if (seen.has(x.sku)) { e.push(`Товар ${x.sku} повторяется`); continue; }
+    seen.add(x.sku);
+    x.to = Math.round(x.to);
+    items.push(x);
+  }
+  return { id: String(p.id ?? ''), created: p.created || null, by: String(p.by ?? 'ассистент').slice(0, 40), comment: String(p.comment ?? '').slice(0, 1000), errors: e, items };
+}
+
+// ---------- сводка по всем товарам ----------
+export function computeAll(products, ctx) {
+  const weights = Object.fromEntries(products.map((p) => [p.sku, p.dims?.weight || 0]));
+  const full = { ...ctx, weights };
+  return products.map((p) => {
+    const c = calc(p, full);
+    return { p, c, a: advise(p, c, full) };
+  });
+}
+
+// Короткий файл для ассистента: строка на товар, понятные имена полей.
+export function aiSummary(rows, { settings, limits, status, now }) {
+  const s = { ...DEFAULT_SETTINGS, ...settings };
+  return {
+    'обновлено': now,
+    'данные_маркета_от': status?.updated || null,
+    'настройки': {
+      'цель_прибыли_процент': s.target.pct,
+      'цель_считается_от': s.target.mode === 'cost' ? 'себестоимости' : 'цены продажи',
+      'усн_процент': s.tax.usn,
+      'ндс_процент': s.tax.vat,
+      'шаг_цены_максимум_процент': limits?.maxStepPct ?? DEFAULT_LIMITS.maxStepPct,
+      'не_трогать': limits?.blocked || [],
+    },
+    'товары': rows.map(({ p, c, a }) => ({
+      sku: p.sku,
+      'название': p.name,
+      'ссылка': p.url || null,
+      'цена_сейчас': p.price ?? null,
+      'себестоимость': c.cost?.value ?? null,
+      'минимальная_цена': c.min,
+      'минимальная_без_продвижения': c.minNoPromo,
+      'цена_в_ноль': c.zero,
+      'прибыль_руб': c.now?.profit ?? null,
+      'прибыль_процент_от_цены': c.now ? r2(c.now.pctPrice) : null,
+      'буст_продаж_процент': r2(c.terms.boost.value),
+      'буст_показов_руб_на_штуку': r2(c.terms.shows.value),
+      'лучшая_цена_на_маркете': p.comp?.market ?? null,
+      'магазин_с_лучшей_ценой': p.comp?.marketIsUs ? 'это наш магазин' : p.comp?.marketShop ?? null,
+      'лучшая_цена_вне_маркета': p.comp?.outside ?? null,
+      'площадка_вне_маркета': p.comp?.outsideName ?? null,
+      'порог_выгодной_цены': p.green ?? null,
+      'остаток': p.stock ?? null,
+      'продажи_30_дней': p.s30?.ordered ?? null,
+      'показы_30_дней': p.s30?.shows ?? null,
+      'расчётный_совет': a.title,
+      'совет_цена': a.price,
+      'совет_почему': a.text,
+    })),
+  };
+}
