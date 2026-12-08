@@ -41,9 +41,9 @@ export class Live {
     await this.check();
     const D = (p) => this.data.getJSON(p).then((r) => r?.data ?? null);
     const E = (p) => this.exec.getJSON(p).then((r) => r?.data ?? null);
-    const days = async (dir, n) => Object.assign({}, ...(await Promise.all(lastMonths(n).map((m) => D(`market/${dir}/${m}.json`)))).map((x) => x?.days || {}));
-    const [cat, status, shop, hist, sales, settings, batches, limits, decisions, state, journal, plist] = await Promise.all([
-      D('market/products.json'), D('status.json'), D('market/shop.json'), days('hist', 3), days('sales', 3),
+    this.months = new Set(lastMonths(4));
+    const [cat, status, shop, h, settings, batches, limits, decisions, state, journal, plist] = await Promise.all([
+      D('market/products.json'), D('status.json'), D('market/shop.json'), this.days([...this.months]),
       E('settings.json'), E('batches.json'), E('limits.json'), E('decisions.json'), E('state.json'),
       Promise.all(lastMonths(3).map((m) => E(`journal/${m}.json`))), this.data.list('proposals'),
     ]);
@@ -53,10 +53,26 @@ export class Live {
     }));
     const entries = journal.flatMap((j) => j?.entries || []);
     return {
-      products: freshPrices(cat?.products || [], entries, status?.parts?.catalog?.ok), meta: cat?.meta || {}, status: status || {}, shop: shop || {}, hist, sales, proposals,
+      products: freshPrices(cat?.products || [], entries, status?.parts?.catalog?.ok), meta: cat?.meta || {}, status: status || {}, shop: shop || {}, ...h, proposals,
       settings: { ...DEFAULT_SETTINGS, ...settings }, batches: batches?.batches || [], limits: { ...DEFAULT_LIMITS, ...limits },
       decisions: decisions?.decisions || {}, state, journal: entries,
     };
+  }
+
+  // История по дням: файл на месяц, грузим только нужные месяцы
+  async days(months) {
+    const get = async (dir) => Object.assign({}, ...(await Promise.all(months.map((m) => this.data.getJSON(`market/${dir}/${m}.json`)))).map((x) => x?.data.days || {}));
+    const [hist, sales, orders] = await Promise.all([get('hist'), get('sales'), get('orders')]);
+    return { hist, sales, orders };
+  }
+  // Догрузить историю с указанного дня. null – всё уже есть.
+  async more(from) {
+    const need = [];
+    for (let m = month(from); m < [...this.months].sort()[0]; m = month(addDays(`${m}-01`, 32))) need.push(m);
+    if (!need.length) return null;
+    const h = await this.days(need);
+    for (const m of need) this.months.add(m);
+    return h;
   }
 
   // Подлинник лежит у исполнителя, копия – в репе с данными: её видят сборщик и ассистент.

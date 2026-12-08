@@ -1,21 +1,26 @@
 // Состояние, переходы и действия.
 import { batchErrors, computeAll, num } from './core.js';
-import { hover } from './charts.js';
+import * as AN from './analytics.js';
+import * as AV from './aviews.js';
+import { hover, hoverMap } from './charts.js';
 import { Demo } from './demo.js';
 import { ApiError } from './gh.js';
 import { place } from './ruler.js';
 import { Live, newId } from './store.js';
-import { $, $$, addDays, closeSheet, date, n0, openSheet, plural, rub, toast, today } from './ui.js';
+import { $, $$, addDays, ask, closeSheet, date, n0, openSheet, plural, rub, toast, today } from './ui.js';
 import * as vault from './vault.js';
 import * as V from './views.js';
+import { makeXlsx } from './xlsx.js';
 
-const S = { db: null, rows: [], by: new Map(), cart: new Map(), filter: 'all', q: '', sort: 'level', limit: 60, period: 'weeks', trial: null, batch: null, rateNote: {}, demo: false, conn: null, busy: false };
+const S = { db: null, rows: [], by: new Map(), cart: new Map(), filter: 'all', q: '', sort: 'level', limit: 60, period: 'weeks', trial: null, batch: null, rateNote: {}, tips: {}, an: null, range: AN.period('30', today()), custom: null, view: AV.clean(AV.PRESETS[0][2]), viewId: 'profit', demo: false, conn: null, busy: false };
 let store = null;
 
 // ---------- загрузка ----------
 function recompute() {
   S.rows = computeAll(S.db.products, { settings: S.db.settings, batches: S.db.batches });
   S.by = new Map(S.rows.map((r) => [r.p.sku, r]));
+  S.an = AN.prepare({ rows: S.rows, sales: S.db.sales, orders: S.db.orders, hist: S.db.hist, settings: S.db.settings, batches: S.db.batches, today: today() });
+  S.range = AN.period(S.range.id, today(), S.custom);
 }
 
 async function enter(st, { demo = false, conn = null } = {}) {
@@ -70,22 +75,22 @@ function gate() {
 }
 
 // ---------- отрисовка ----------
-const TITLES = { '': 'Товары', batches: 'Закупки', stats: 'Показатели', requests: 'Заявки', settings: 'Настройки' };
+const TITLES = { '': 'Обзор', goods: 'Товары', a: 'Аналитика', batches: 'Закупки', requests: 'Заявки', settings: 'Настройки' };
 const route = () => location.hash.replace(/^#\/?/, '').split('/');
 
 function draw({ keep } = {}) {
   if (!S.db) return gate();
-  const [page, arg] = route(), y = scrollY;
+  const [page, arg] = route(), y = scrollY, open = V.openProposals(S).length;
+  S.tips = {};
   let sku = null;
   try { sku = page === 'p' ? decodeURIComponent(arg || '') : null; } catch { sku = ''; }
   const el = $('#view');
-  el.innerHTML = page === 'p' ? V.product(S, sku) : page === 'batches' ? V.batches(S) : page === 'stats' ? V.stats(S) : page === 'requests' ? V.requests(S) : page === 'settings' ? V.settings(S) : V.products(S);
+  el.innerHTML = page === 'p' ? V.product(S, sku) : page === 'batches' ? V.batches(S) : page === 'a' ? AV.analytics(S, arg, () => V.shop(S)) : page === 'requests' ? V.requests(S) : page === 'settings' ? V.settings(S) : page === 'goods' ? V.products(S) : AV.overview(S, open);
   after(el, sku);
-  document.title = `${page === 'p' ? S.by.get(sku)?.p.name || 'Товар' : TITLES[page] || 'Товары'} – Маржа`;
-  for (const a of $$('nav a')) { if (a.getAttribute('href') === `#/${page === 'p' ? '' : TITLES[page] ? page : ''}`) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
-  const n = V.openProposals(S).length;
-  $('#badge').textContent = n || '';
-  $('#badge').hidden = !n;
+  document.title = `${page === 'p' ? S.by.get(sku)?.p.name || 'Товар' : TITLES[page] || 'Обзор'} – Маржа`;
+  for (const a of $$('nav a')) { if (a.getAttribute('href') === `#/${page === 'p' ? 'goods' : TITLES[page] ? page : ''}`) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
+  $('#badge').textContent = open || '';
+  $('#badge').hidden = !open;
   $('#fresh').innerHTML = fresh();
   bar();
   scrollTo(0, keep ? y : 0);
@@ -95,13 +100,27 @@ function after(el, sku) {
   place(el);
   const r = sku && S.by.get(sku);
   if (r) {
-    const a = V.priceSeries(S, r.p, r.c), b = V.salesSeries(S, sku);
-    const c1 = $('[data-chart=price] .chart'), c2 = $('[data-chart=sales] .chart');
-    if (c1) hover(c1, (i) => `<b>${date(a.days[i])}</b>${a.series.map((s) => `<span class="${s.cls}">${s.name}: ${rub(s.values[i])}</span>`).join('')}`);
-    if (c2) hover(c2, (i) => `<b>${date(b.days[i])}</b><span>Заказали: ${n0(b.values[i])} шт.</span>`);
+    const a = V.priceSeries(S, r.p, r.c);
+    S.tips.price = (i) => `<b>${date(a.days[i])}</b>${a.series.map((s) => `<span class="${s.cls}">${s.name}: ${rub(s.values[i])}</span>`).join('')}`;
   }
-  const c3 = $('[data-chart=shop] .chart');
-  if (c3) { const x = V.salesSeries(S, null); hover(c3, (i) => `<b>${date(x.days[i])}</b><span>${rub(x.values[i])}</span>`); }
+  const tab = $('.tabs [aria-current]', el);
+  if (tab) tab.parentNode.scrollLeft = tab.offsetLeft - tab.parentNode.offsetLeft - 60;
+  for (const b of $$('[data-chart]', el)) { const c = $('.chart', b), f = S.tips[b.dataset.chart]; if (c && f) (c.classList.contains('map') ? hoverMap : hover)(c, f); }
+}
+const retable = () => { const t = $('#tbl'); if (t) { t.innerHTML = AV.tableBody(S); after(t); } };
+
+// Период шире загруженной истории – догружаем месяцы
+async function setRange(id, custom) {
+  const R = AN.period(id, today(), custom);
+  S.custom = custom || S.custom;
+  document.body.classList.add('saving');
+  try {
+    const h = await store.more(R.prev.from);
+    if (h) { for (const k of ['sales', 'orders', 'hist']) S.db[k] = { ...h[k], ...S.db[k] }; S.range = R; recompute(); }
+    S.range = R;
+  } finally { document.body.classList.remove('saving'); }
+  S.limit = 60;
+  draw({ keep: true });
 }
 
 function fresh() {
@@ -211,10 +230,30 @@ const acts = {
   demo: () => enter(new Demo(), { demo: true }),
   exit: () => leave(),
   lock: () => leave(),
-  forget: () => { if (confirm('Удалить токен с этого устройства? Данные в репах останутся.')) { vault.wipe(); leave(); } },
+  forget: async () => { if (await ask('Забыть токен на этом устройстве?', { text: 'Данные в репах останутся.', yes: 'Забыть', danger: true })) { vault.wipe(); leave(); } },
   refresh: () => refresh(),
   filter: (d) => { S.filter = S.filter === d.v && d.v !== 'all' ? 'all' : d.v; S.limit = 60; draw({ keep: true }); },
   more: () => { S.limit += 60; relist(); },
+  range: (d) => { if (d.v !== 'own') return setRange(d.v); S.custom = { from: S.range.from, to: S.range.to }; return setRange('own', S.custom); },
+  tmore: () => { S.limit += 60; retable(); },
+  sort: (d) => { const v = S.view; if (v.sort === d.v) v.dir = v.dir === 'up' ? 'down' : 'up'; else { v.sort = d.v; v.dir = d.v === 'name' ? 'up' : 'down'; } retable(); },
+  preset: (d) => { const own = d.v.startsWith('own:') && S.db.settings.views.find((x) => `own:${x.id}` === d.v); S.view = AV.clean(own ? own.view : AV.PRESETS.find((x) => x[0] === d.v)[2]); S.viewId = d.v; S.limit = 60; draw({ keep: true }); },
+  'view-abc': (d) => { S.view = { ...AV.clean(AV.PRESETS[0][2]), abc: d.v }; S.viewId = null; location.hash = '#/a/table'; },
+  cols: () => openSheet(AV.colsBox(S), { wide: true }),
+  'cond-add': () => { S.view.conds.push({ m: AV.cols(S.view)[0]?.id || 'profit', op: '>', v: null }); S.viewId = null; draw({ keep: true }); $$('[data-cond][data-k=v]').at(-1)?.focus(); },
+  'cond-del': (d) => { S.view.conds.splice(+d.v, 1); draw({ keep: true }); },
+  'view-save': async () => {
+    const name = (await ask('Сохранить вид таблицы', { text: 'Строки, показатели, условия и порядок запомнятся.', input: 'Название', yes: 'Сохранить' }))?.slice(0, 40);
+    if (!name) return;
+    const x = { id: newId(), name, view: structuredClone(S.view) };
+    if (await save(async () => { S.db.settings = await store.saveSettings((s) => ({ ...s, views: [...(s.views || []).filter((v) => v.name !== name), x] })); S.viewId = `own:${x.id}`; }, 'Вид сохранён')) draw({ keep: true });
+  },
+  'view-del': async (d) => { if (await ask('Удалить этот вид таблицы?', { yes: 'Удалить', danger: true })) await save(async () => { S.db.settings = await store.saveSettings((s) => ({ ...s, views: (s.views || []).filter((v) => v.id !== d.v) })); if (S.viewId === `own:${d.v}`) S.viewId = null; }, 'Вид удалён'); },
+  xlsx: () => {
+    const url = URL.createObjectURL(makeXlsx([AV.sheet(S)])), a = document.createElement('a');
+    a.href = url; a.download = `Показатели ${S.range.from} - ${S.range.to}.xlsx`; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  },
   period: (d) => { S.period = d.v; draw({ keep: true }); },
   close: () => closeSheet(),
   cart: (d) => {
@@ -236,13 +275,13 @@ const acts = {
     if (prop?.skus.some((s) => took.has(s))) { S.db.decisions = await store.decide(prop.id, { at: new Date().toISOString(), by: store.by, items: Object.fromEntries(prop.skus.map((s) => [s, took.has(s) ? 'принято' : 'отклонено'])) }); S.proposal = null; draw({ keep: true }); }
   },
   reject: async (d) => {
-    const why = prompt('Почему отклоняете? Ассистент это увидит и учтёт. Можно оставить пустым.');
+    const why = await ask('Отклонить заявку?', { text: 'Ассистент увидит причину и учтёт её.', input: 'Почему, можно не писать', yes: 'Отклонить' });
     if (why === null) return;
     await save(async () => { S.db.decisions = await store.decide(d.id, { at: new Date().toISOString(), by: store.by, rejected: true, why: why.slice(0, 500) }); }, 'Заявка отклонена');
   },
   rollback: async (d) => {
     const r = S.by.get(d.sku);
-    if (!confirm(`Вернуть «${r.p.name}» к цене ${rub(+d.to)}?`)) return;
+    if (!(await ask(`Вернуть цену ${rub(+d.to)}?`, { text: r.p.name, yes: 'Вернуть' }))) return;
     const bad = V.check(S, r, +d.to, r.p.price, 'rollback');
     if (bad.length) return toast(bad.join('. '), 'bad');
     await send([item(d.sku, +d.to)], { kind: 'rollback' });
@@ -254,7 +293,7 @@ const acts = {
   'line-del': (d) => { S.batch.items.splice(+d.n, 1); if (!S.batch.items.length) S.batch.items.push({ sku: '', qty: null, price: null }); batchDraw(); },
   'exp-add': () => { S.batch.expenses.push({ name: '', amount: null, cur: 'RUB' }); batchDraw(); },
   'exp-del': (d) => { S.batch.expenses.splice(+d.n, 1); batchDraw(); },
-  'batch-del': async () => { if (!confirm('Удалить закупку? Себестоимость её товаров пересчитается.')) return; const id = S.batch.id; if (await save(async () => { S.db.batches = await store.saveBatches((l) => l.filter((b) => b.id !== id)); }, 'Закупка удалена')) closeSheet(); },
+  'batch-del': async () => { if (!(await ask('Удалить закупку?', { text: 'Себестоимость её товаров пересчитается.', yes: 'Удалить', danger: true }))) return; const id = S.batch.id; if (await save(async () => { S.db.batches = await store.saveBatches((l) => l.filter((b) => b.id !== id)); }, 'Закупка удалена')) closeSheet(); },
 };
 
 document.addEventListener('click', async (e) => {
@@ -300,6 +339,7 @@ const forms = {
     const x = {
       target: { mode: g('mode'), pct: n('pct', 'Цель', { max: 1000 }) }, tax: { usn: n('usn', 'УСН', { max: 50 }), vat: n('vat', 'НДС', { max: 50 }) }, costMethod: g('costMethod'), extraRub: n('extraRub', 'Упаковка'),
       boost: { mode: g('boostMode'), pct: n('boostPct', 'Буст продаж', { max: 100 }) }, shows: { mode: g('showsMode'), rub: n('showsRub', 'Буст показов') }, loss: { mode: g('lossMode'), rub: n('lossRub', 'Невыкупы') }, undercutRub: n('undercutRub', 'Ниже конкурента'),
+      supply: { lead: n('lead', 'Сколько едет партия', { max: 365 }), cover: n('cover', 'На сколько дней брать', { min: 1, max: 365 }) },
     };
     S.trial = null;
     await save(async () => { S.db.settings = await store.saveSettings((s) => ({ ...s, ...x })); }, 'Расчёт обновлён');
@@ -308,7 +348,7 @@ const forms = {
     const n = (k, l, o) => val(f, k, l, { req: true, ...o });
     const x = { stop: f.elements.stop.checked, allowBelowMin: f.elements.allowBelowMin.checked, maxStepPct: n('maxStepPct', 'Шаг', { min: 1, max: 50 }), minHours: n('minHours', 'Частота', { max: 720 }), maxPerDay: n('maxPerDay', 'Изменений в сутки', { max: 10000 }), blocked: [...new Set(f.elements.blocked.value.split(/[,;\n]/).map((s) => s.trim()).filter(Boolean))] };
     const miss = x.blocked.filter((s) => !S.by.has(s));
-    if (miss.length && !confirm(`Таких SKU нет в каталоге: ${miss.slice(0, 5).join(', ')}. Всё равно сохранить?`)) return;
+    if (miss.length && !(await ask('Таких SKU нет в каталоге', { text: miss.slice(0, 5).join(', '), yes: 'Всё равно сохранить' }))) return;
     await save(async () => { S.db.limits = await store.saveLimits((s) => ({ ...s, ...x })); }, x.stop ? 'Стоп-кран включён' : 'Ограничения сохранены');
   },
   async batch() {
@@ -330,9 +370,24 @@ const forms = {
     openSheet(V.confirmBox(S));
   },
   async try() {},
+  async dates(f) {
+    const from = f.elements.from.value, to = f.elements.to.value;
+    if (from > to) throw new Error('Начало периода позже конца');
+    await setRange('own', { from, to });
+  },
+  async cols(f) {
+    const on = new Set($$('input:checked', f).map((i) => i.value));
+    if (!on.size) throw new Error('Выберите хотя бы один показатель');
+    // порядок: прежние на своих местах, новые в конец
+    S.view.cols = [...S.view.cols.filter((c) => on.has(c) || !$(`input[value="${c}"]`, f)), ...[...on].filter((c) => !S.view.cols.includes(c))];
+    S.viewId = null;
+    closeSheet();
+    draw({ keep: true });
+  },
 };
 
 document.addEventListener('submit', async (e) => {
+  if (e.target.closest('#ask')) return;
   e.preventDefault();
   touch();
   const f = e.target, btn = $('button:not([type=button])', f), err = $('.err', f);
@@ -348,6 +403,8 @@ document.addEventListener('submit', async (e) => {
 document.addEventListener('input', (e) => {
   touch();
   const t = e.target, d = t.dataset;
+  if (d.view === 'q') { S.view.q = t.value; S.limit = 60; retable(); return; }
+  if (d.cond != null && d.k === 'v') { S.view.conds[d.cond].v = num(t.value); S.limit = 60; retable(); return; }
   if (d.in === 'q') { S.q = t.value; S.limit = 60; relist(); return; }
   const tr = t.closest('form[data-form=try]');
   if (tr) {
@@ -371,13 +428,28 @@ document.addEventListener('input', (e) => {
 
 document.addEventListener('change', (e) => {
   const t = e.target, d = t.dataset, b = S.batch;
+  if (d.view && d.view !== 'q') {
+    S.view[d.view] = t.value;
+    if (d.view === 'chart') return retable();
+    if (d.view === 'by') { S.view.conds = S.view.conds.filter((c) => AV.fits(S.view, AN.metric(c.m))); if (AN.isTime(t.value)) { S.view.sort = 'name'; S.view.dir = 'up'; } else if (S.view.sort === 'name') { S.view.sort = AV.cols(S.view)[0]?.id; S.view.dir = 'down'; } }
+    S.viewId = null; S.limit = 60;
+    return draw({ keep: true });
+  }
+  if (d.cond != null && d.k !== 'v') { S.view.conds[d.cond][d.k] = t.value; retable(); return; }
   if (d.in === 'sort') { S.sort = t.value; relist(); return; }
   if (/^(boost|shows|loss)Mode$/.test(t.name)) { t.closest('.f').nextElementSibling.hidden = t.value !== 'manual'; return; }
   if (!b || !t.closest('form[data-form=batch]')) return;
-  if (d.b === 'date') { b.date = t.value; fillRates(true); } else if (d.b === 'cur') { b.cur = t.value; batchDraw(); fillRates(); } else if (d.b === 'alloc') { b.alloc = t.value; $('#batch-out').innerHTML = V.batchOut(S); } else if (d.e != null && d.k === 'cur') { b.expenses[d.e].cur = t.value; batchDraw(); fillRates(); }
+  if (d.b === 'arrives') { b.arrives = t.value || undefined; } else if (d.b === 'date') { b.date = t.value; fillRates(true); } else if (d.b === 'cur') { b.cur = t.value; batchDraw(); fillRates(); } else if (d.b === 'alloc') { b.alloc = t.value; $('#batch-out').innerHTML = V.batchOut(S); } else if (d.e != null && d.k === 'cur') { b.expenses[d.e].cur = t.value; batchDraw(); fillRates(); }
 });
 
-addEventListener('hashchange', () => { S.trial = null; closeSheet(); draw(); });
+addEventListener('hashchange', () => {
+  S.trial = null;
+  S.limit = 60;
+  const [page, arg] = route();
+  if (page === 'goods' && arg && V.FILTERS.some((f) => f[0] === arg)) S.filter = arg; // ссылка из «Что сделать»
+  closeSheet();
+  draw();
+});
 let rs;
 addEventListener('resize', () => { clearTimeout(rs); rs = setTimeout(() => { if (S.db && $('.chart') && !$('#sheet').open && !document.activeElement?.matches('input')) draw({ keep: true }); }, 250); });
 addEventListener('keydown', touch);

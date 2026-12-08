@@ -40,3 +40,12 @@ export function openSheet(html, { wide } = {}) {
   return $('#sheet-body');
 }
 export const closeSheet = () => { const d = $('#sheet'); if (d.open) d.close(); };
+
+// Вопрос поверх всего. Без поля: true или false. С полем: строка или null.
+export function ask(title, { text = '', yes = 'Да', danger = false, input = null } = {}) {
+  const d = $('#ask');
+  d.innerHTML = `<form method="dialog"><h2>${esc(title)}</h2>${text ? `<p>${esc(text)}</p>` : ''}${input == null ? '' : `<label class="f"><span>${esc(input)}</span><input name="v" maxlength="500" autofocus></label>`}<div class="acts"><button class="btn ${danger ? 'danger' : ''}" value="yes">${esc(yes)}</button><button class="btn ghost" value="no" formnovalidate>Отмена</button></div></form>`;
+  d.returnValue = '';
+  d.showModal();
+  return new Promise((done) => d.addEventListener('close', () => { const y = d.returnValue === 'yes'; done(input == null ? y : y ? $('input', d).value.trim() : null); }, { once: true }));
+}

@@ -14,6 +14,8 @@ export const DEFAULT_SETTINGS = {
   shows: { mode: 'fact', rub: 0 }, // буст показов: ₽ на проданную штуку
   loss: { mode: 'fact', rub: 0 }, // невыкупы и возвраты: ₽ на проданную штуку
   undercutRub: 0, // на сколько рублей вставать ниже конкурента
+  supply: { lead: 30, cover: 30 }, // запасы: сколько дней едет новая партия и на сколько дней продаж её брать
+  views: [], // сохранённые виды таблицы показателей
   sku: {}, // свои значения у товара: { [sku]: { targetPct, targetMode, boostPct, showsRub, extraRub, cost, hold, note } }
 };
 
@@ -43,6 +45,7 @@ export function num(x) {
 
 // ---------- себестоимость ----------
 // Партия: { id, date, name, cur, rates: {USD: 92.1}, items: [{ sku, qty, price, weight }], expenses: [{ name, amount, cur }], alloc }
+// arrives — когда партия пришла или придёт на склад, необязательно.
 // price — цена за штуку в валюте партии. alloc: как делить расходы — 'value' | 'qty' | 'weight'.
 
 export function rateOf(batch, cur) {
@@ -90,11 +93,13 @@ export function batchCost(b, weights = {}) {
 }
 
 // Себестоимость товара и откуда она взялась.
-export function costOf(sku, { batches = [], settings = DEFAULT_SETTINGS, weights = {}, product } = {}) {
+// Партию, которая ещё едет, не считаем: сейчас продаётся прежняя. Исключение – других партий нет.
+const msk = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 10);
+export function costOf(sku, { batches = [], settings = DEFAULT_SETTINGS, weights = {}, product, today = msk() } = {}) {
   const own = settings.sku?.[sku]?.cost;
   if (pos(own)) return { value: own, src: 'manual', label: 'задана вручную' };
-  const list = batches
-    .filter((b) => b.items?.some((i) => i.sku === sku))
+  const mine = batches.filter((b) => b.items?.some((i) => i.sku === sku)), here = mine.filter((b) => !(b.arrives > today));
+  const list = (here.length ? here : mine)
     .map((b) => ({ b, c: batchCost(b, weights) }))
     .filter((x) => x.c)
     .sort((a, z) => (a.b.date < z.b.date ? 1 : a.b.date > z.b.date ? -1 : 0));

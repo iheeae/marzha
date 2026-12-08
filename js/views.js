@@ -1,6 +1,7 @@
 // Экраны. Функции только строят разметку из состояния S, ничего не меняют.
 import { batchCost, batchErrors, breakdown, checkChange, minPrice, parseProposal, promoVerdict, rival, step, DEFAULT_SETTINGS } from './core.js';
 import { chart } from './charts.js';
+import { payback, productStats, width } from './aviews.js';
 import { ruler } from './ruler.js';
 import { addDays, date, esc, icon, n0, ok, pct, plural, rub, rub2, today, when } from './ui.js';
 
@@ -80,13 +81,13 @@ export function advBtn(S, { p, a }) {
 // ---------- карточка ----------
 export function product(S, sku) {
   const r = S.by.get(sku);
-  if (!r) return empty('Товар не найден', 'Возможно, его убрали в архив на Маркете.', '<a class="btn" href="#/">К товарам</a>');
+  if (!r) return empty('Товар не найден', 'Возможно, его убрали в архив на Маркете.', '<a class="btn" href="#/goods">К товарам</a>');
   const { p, c, a } = r, R = rival(p);
   const s = step(p.price || 0, a.price || 0, S.db.limits);
   const warn = [];
   if (p.quarantine) warn.push('Цена в карантине: товар скрыт с витрины, пока вы не подтвердите или не измените цену в кабинете.');
   if (p.minPromo && c.min != null && p.minPromo < c.min) warn.push(`В кабинете указан минимум для акций ${rub(p.minPromo)}. Это ниже вашей минимальной цены: Маркет может сам опустить цену в акции до убыточной.`);
-  return `<a class="back" href="#/">${icon('back')}Товары</a>
+  return `<a class="back" href="#/goods">${icon('back')}Товары</a>
   <header class="head"><h1>${esc(p.name)}</h1><p class="lead">${esc(p.sku)}${p.category ? `, ${esc(p.category)}` : ''}, остаток ${n0(p.stock || 0)}${p.url ? `, <a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">на Маркете</a>` : ''}</p></header>
   ${warn.map((w) => `<p class="note bad">${w}</p>`).join('')}
   <section class="hero lv${a.level}">
@@ -101,7 +102,7 @@ export function product(S, sku) {
   </div>
   <section><h2>Примерить другую цену</h2><div id="try">${tryBox(S, r)}</div></section>
   <section><h2>История цен</h2><div data-chart="price">${priceChart(S, p, c)}</div></section>
-  <section><h2>Заказы по дням</h2><div data-chart="sales">${salesChart(S, p.sku)}</div>${funnel(p)}</section>
+  ${productStats(S, p.sku)}
   <section><h2>Свои настройки товара</h2>${ownForm(S, r)}</section>`;
 }
 
@@ -147,7 +148,6 @@ export function tryOut(r, x) {
   ${Number.isInteger(x.price) && x.price !== r.p.price && r.p.price ? `<button class="btn" data-act="cart" data-sku="${esc(r.p.sku)}" data-to="${x.price}">Добавить ${rub(x.price)} в изменения</button>` : ''}`;
 }
 
-const width = () => Math.max(300, Math.min(1080, (document.querySelector('#view')?.clientWidth || 800) - 2));
 const span = (n) => { const t = today(); return Array.from({ length: n }, (_, i) => addDays(t, i - n + 1)); };
 
 export function priceSeries(S, p, c) {
@@ -156,26 +156,6 @@ export function priceSeries(S, p, c) {
   return { days, series: [{ name: 'Ваша цена', cls: 'c-price', values: v(0) }, { name: 'Конкурент', cls: 'c-rival', values: v(1) }, ...(c.min ? [{ name: 'Минимум сейчас', cls: 'c-min', values: days.map(() => c.min) }] : [])].filter((s) => s.values.some((x) => x != null)) };
 }
 const priceChart = (S, p, c) => { const { days, series } = priceSeries(S, p, c); return chart(days, series, { width: width(), title: 'Цена, конкурент и минимум по дням' }); };
-
-export function salesSeries(S, sku, n = 60) {
-  const days = span(n + 1).slice(0, -1);
-  const get = (d) => (sku ? S.db.sales[d]?.[sku] : null);
-  if (sku) return { days, values: days.map((d) => get(d)?.[4] ?? 0) };
-  return { days, values: days.map((d) => Object.values(S.db.sales[d] || {}).reduce((s, v) => s + v[5], 0)) };
-}
-const salesChart = (S, sku) => { const x = salesSeries(S, sku); return x.values.some(Boolean) ? chart(x.days, [{ name: 'Заказано, шт.', cls: 'c-bar', type: 'bar', values: x.values }], { width: width(), height: 170, zero: true, title: 'Заказы по дням' }) : '<p class="quiet">Заказов за два месяца не было.</p>'; };
-
-function funnel(p) {
-  return p.s30 ? funnelOf(p.s30, p.p30) : '';
-}
-function funnelOf(s, was) {
-  const steps = [['Показы', 'shows'], ['Клики', 'clicks'], ['В корзину', 'cart'], ['Заказали', 'ordered'], ['Получили', 'delivered']];
-  return `<h3>Путь покупателя за 30 дней</h3><ol class="funnel">${steps.map(([n, k], i) => {
-    const conv = i ? (s[steps[i - 1][1]] ? (s[k] / s[steps[i - 1][1]]) * 100 : null) : null;
-    const old = i && was?.[steps[i - 1][1]] ? (was[k] / was[steps[i - 1][1]]) * 100 : null;
-    return `<li><span>${n}</span><strong>${n0(s[k])}</strong><small>${conv == null ? '&nbsp;' : `${pct(conv)} от прошлого шага${old != null ? `, было ${pct(old)}` : ''}`}</small></li>`;
-  }).join('')}</ol>`;
-}
 
 export function ownForm(S, { p, c }) {
   const o = S.db.settings.sku?.[p.sku] || {}, t = c.terms;
@@ -192,9 +172,9 @@ export function ownForm(S, { p, c }) {
 // ---------- закупки ----------
 export function batches(S) {
   const list = [...S.db.batches].sort((a, b) => (a.date < b.date ? 1 : -1));
-  const w = weights(S);
+  const w = weights(S), pay = payback(S);
   return `<header class="head row-h"><div><h1>Закупки</h1><p class="lead">Отсюда берётся себестоимость: цена в валюте, курс, доставка и остальные расходы, поделённые на штуки.</p></div><button class="btn" data-act="batch-new">Добавить закупку</button></header>
-  ${list.length ? `<div class="batches">${list.map((b) => { const c = batchCost(b, w); return `<button class="batch" data-act="batch" data-id="${esc(b.id)}"><span><strong>${esc(b.name || 'Без названия')}</strong><small>${date(b.date)}, ${b.items.length} ${plural(b.items.length, 'товар', 'товара', 'товаров')}${c ? `, ${n0(c.qty)} шт.` : ''}</small></span><span class="num">${c ? `${rub(c.total)}<small>расходы ${pct(c.goods ? (c.expenses / c.goods) * 100 : 0)} к товару</small>` : '<em class="bad">есть ошибки</em>'}</span></button>`; }).join('')}</div>` : empty('Закупок пока нет', 'Добавьте первую: товары, количество, цену в долларах и доставку. Себестоимость посчитается сама.')}`;
+  ${list.length ? `<div class="batches">${list.map((b) => { const c = batchCost(b, w); return `<button class="batch" data-act="batch" data-id="${esc(b.id)}"><span><strong>${esc(b.name || 'Без названия')}</strong><small>Заказали ${date(b.date)}, ${b.items.length} ${plural(b.items.length, 'товар', 'товара', 'товаров')}${c ? `, ${n0(c.qty)} шт.` : ''}</small></span><span class="num">${c ? `${rub(c.total)}<small>расходы ${pct(c.goods ? (c.expenses / c.goods) * 100 : 0)} к товару</small>` : '<em class="bad">есть ошибки</em>'}</span>${pay.get(b.id) || ''}</button>`; }).join('')}</div>` : empty('Закупок пока нет', 'Добавьте первую: товары, количество, цену в долларах и доставку. Себестоимость посчитается сама.')}`;
 }
 const weights = (S) => Object.fromEntries(S.db.products.map((p) => [p.sku, p.dims?.weight || 0]));
 const CUR = ['USD', 'CNY', 'EUR', 'RUB'];
@@ -204,7 +184,7 @@ export function batchForm(S) {
   const b = S.batch;
   const used = [...new Set([b.cur, ...b.expenses.map((x) => x.cur)])].filter((c) => c !== 'RUB');
   return `<form data-form="batch" autocomplete="off"><h2>${S.db.batches.some((x) => x.id === b.id) ? 'Закупка' : 'Новая закупка'}</h2>
-  <div class="grid"><label class="f"><span>Дата</span><input type="date" data-b="date" value="${esc(b.date)}" max="${today()}" required></label><label class="f"><span>Название</span><input data-b="name" value="${esc(b.name)}" maxlength="80" placeholder="Например, партия 3, море"></label><label class="f"><span>Валюта закупки</span>${curSel(b.cur, 'data-b="cur"')}</label>
+  <div class="grid"><label class="f"><span>Дата</span><input type="date" data-b="date" value="${esc(b.date)}" max="${today()}" required></label><label class="f"><span>Пришла на склад</span><input type="date" data-b="arrives" value="${esc(b.arrives || '')}"><small>или когда придёт, можно примерно</small></label><label class="f"><span>Название</span><input data-b="name" value="${esc(b.name)}" maxlength="80" placeholder="Например, партия 3, море"></label><label class="f"><span>Валюта закупки</span>${curSel(b.cur, 'data-b="cur"')}</label>
   ${used.map((c) => `<label class="f"><span>Курс ${c}, ₽</span><input inputmode="decimal" data-rate="${c}" value="${esc(b.rates[c] ?? '')}"><small>${S.rateNote?.[c] || 'ЦБ на дату закупки, можно поправить'}</small></label>`).join('')}</div>
   <h3>Товары</h3><div class="lines">${b.items.map((i, n) => `<div class="line"><label class="f grow"><span>Товар</span><input list="skus" data-i="${n}" data-k="sku" value="${esc(i.sku)}" placeholder="Начните вводить название или SKU"><small>${esc(S.by.get(i.sku)?.p.name || (i.sku ? 'такого SKU нет в каталоге' : ''))}</small></label><label class="f s"><span>Штук</span><input inputmode="numeric" data-i="${n}" data-k="qty" value="${esc(i.qty ?? '')}"></label><label class="f s"><span>Цена, ${b.cur}</span><input inputmode="decimal" data-i="${n}" data-k="price" value="${esc(i.price ?? '')}"></label><button type="button" class="x" data-act="line-del" data-n="${n}" aria-label="Убрать товар">${icon('x')}</button></div>`).join('')}</div>
   <button type="button" class="btn ghost small" data-act="line-add">Ещё товар</button>
@@ -228,26 +208,12 @@ const KI = [['gmv', 'Выручка', rub], ['ordersDelivered', 'Доставл�
 const CL = { clusterMoscow: 'Москва', clusterSaintPetersburg: 'Санкт-Петербург', clusterEkaterinburg: 'Екатеринбург', clusterRostovOnDon: 'Ростов-на-Дону', clusterKazan: 'Казань' };
 const num = (x) => (x == null || x === '' ? null : Number(String(x).replace(/\s/g, '').replace(',', '.')));
 
-export function stats(S) {
-  const add = (k) => S.db.products.reduce((t, p) => { for (const [f, v] of Object.entries(p[k] || {})) t[f] = (t[f] || 0) + v; return t; }, {});
-  const a = add('s30'), b = add('p30');
-  if (!a.shows) return `<header class="head"><h1>Показатели</h1></header>${empty('Данных о продажах ещё нет', 'Они появятся после первого полного сбора.')}`;
-  const known = S.rows.filter((r) => r.c.now && r.p.s30), profit = known.reduce((s, r) => s + r.c.now.profit * r.p.s30.delivered, 0);
-  const miss = S.rows.filter((r) => !r.c.now && r.p.s30?.delivered).length;
-  const kpi = (n, x, y, f, hint = '') => { const d = y ? ((x - y) / y) * 100 : null; return `<div class="kpi"><span>${n}</span><strong>${f(x)}</strong><small>${d == null ? '' : `<b class="${d >= 0 ? 'good' : 'bad'}">${d >= 0 ? '+' : '−'}${Math.abs(Math.round(d))}%</b> к прошлым 30 дням`}${hint}</small></div>`; };
-  const lost = S.rows.filter((r) => r.c.now && r.c.now.profit < 0 && r.p.s30?.delivered).map((r) => [r, -r.c.now.profit * r.p.s30.delivered]).sort((x, y) => y[1] - x[1]);
-  const best = known.map((r) => [r, r.c.now.profit * r.p.s30.delivered]).filter((x) => x[1] > 0).sort((x, y) => y[1] - x[1]).slice(0, 7);
-  const bars = (list, f, cls = '') => { const m = Math.max(...list.map((x) => x[1]), 1); return `<ul class="bars ${cls}">${list.map(([n, v, href]) => `<li>${href ? `<a href="${href}">${esc(n)}</a>` : `<span>${esc(n)}</span>`}<i><b data-w="${(v / m) * 100}"></b></i><span class="num">${f(v)}</span></li>`).join('')}</ul>`; };
-  const link = (r) => `#/p/${encodeURIComponent(r.p.sku)}`;
+export function shop(S) {
+  const bars = (list, f) => { const m = Math.max(...list.map((x) => x[1]), 1); return `<ul class="bars">${list.map(([n, v]) => `<li><span>${esc(n)}</span><i><b data-w="${(v / m) * 100}"></b></i><span class="num">${f(v)}</span></li>`).join('')}</ul>`; };
   const geo = Object.entries(CL).map(([k, n]) => [n, (S.db.shop.geo || []).reduce((s, r) => s + (num(r[k]) || 0), 0)]).filter((x) => x[1]).sort((x, y) => y[1] - x[1]);
   const per = S.period === 'months' ? S.db.shop.months : S.db.shop.weeks;
   const ranks = Object.values(S.db.shop.rank || {}).map((x) => ({ ...x, last: [...(x.rows || [])].reverse().find((r) => num(r.position) > 0) })).filter((x) => x.last);
-  return `<header class="head"><h1>Показатели</h1><p class="lead">Последние 30 дней, без сегодняшнего.</p></header>
-  <div class="kpis">${kpi('Заказали на', a.orderedSum, b.orderedSum, rub)}${kpi('Прибыль, оценка', profit, null, rub, `по доставленным и нынешним ценам${miss ? `, без ${miss} ${plural(miss, 'товара', 'товаров', 'товаров')} без расчёта` : ''}`)}${kpi('Заказали штук', a.ordered, b.ordered, n0)}${kpi('Не выкупили и вернули', a.cancelled + a.returned, b.cancelled + b.returned, n0).replace(/class="(good|bad)"/, (m, c) => `class="${c === 'good' ? 'bad' : 'good'}"`)}</div>
-  <section><h2>Сумма заказов по дням</h2><div data-chart="shop">${(() => { const x = salesSeries(S, null); return chart(x.days, [{ name: 'Заказали на', cls: 'c-bar', type: 'bar', values: x.values }], { width: width(), zero: true, title: 'Сумма заказов по дням' }); })()}</div>${funnelOf(a, b)}</section>
-  <div class="cols"><section><h2>Кто приносит прибыль</h2>${best.length ? bars(best.map(([r, v]) => [r.p.name, v, link(r)]), rub) : '<p class="quiet">Нужна себестоимость товаров.</p>'}</section>
-  <section><h2>Кто теряет деньги</h2>${lost.length ? bars(lost.slice(0, 7).map(([r, v]) => [r.p.name, v, link(r)]), (v) => rub(-v), 'loss') : '<p class="quiet">Убыточных продаж за 30 дней нет.</p>'}</section></div>
-  <div class="cols"><section><h2>Куда уезжают товары</h2>${geo.length ? bars(geo, (v) => `${n0(v)} шт.`) : '<p class="quiet">Отчёт обновляется раз в неделю, пока его нет.</p>'}</section>
+  return `<div class="cols"><section><h2>Куда уезжают товары</h2>${geo.length ? bars(geo, (v) => `${n0(v)} шт.`) : '<p class="quiet">Отчёт обновляется раз в неделю, пока его нет.</p>'}</section>
   <section><h2>Место среди продавцов</h2>${ranks.length ? `<ul class="plain">${ranks.map((x) => `<li><span><strong>${esc(x.name || 'Категория')}</strong><br>${n0(num(x.last.position))}-е место из ${n0(num(x.last.sellersCount))}${num(x.last.share) != null ? `, доля ${pct(num(x.last.share))}` : ''}</span></li>`).join('')}</ul>` : '<p class="quiet">Отчёт приходит по одной категории в день.</p>'}</section></div>
   <section><div class="row-h"><h2>Отчёт Маркета</h2><div class="chips"><button class="chip" data-act="period" data-v="weeks" aria-pressed="${S.period !== 'months'}">Недели</button><button class="chip" data-act="period" data-v="months" aria-pressed="${S.period === 'months'}">Месяцы</button></div></div>
   ${per?.length ? `<div class="scroll"><table class="wide"><thead><tr><th>Показатель</th>${per.slice(-8).map((r) => `<th class="num">${esc(r.period)}</th>`).join('')}</tr></thead><tbody>${KI.filter(([k]) => per.some((r) => r[k] != null)).map(([k, n, f]) => `<tr><td>${n}</td>${per.slice(-8).map((r) => `<td class="num">${f(num(r[k]))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="quiet">Этого отчёта пока нет.</p>'}</section>`;
@@ -317,6 +283,7 @@ export function settings(S) {
     ${mode('showsMode', s.shows, ['Буст показов, ₽ на штуку', 'showsRub', s.shows.rub], 'Буст показов')}
     ${mode('lossMode', s.loss, ['Невыкупы, ₽ на штуку', 'lossRub', s.loss.rub], 'Невыкупы и возвраты')}
     ${field('Вставать ниже конкурента на, ₽', 'undercutRub', s.undercutRub, '0 – вровень')}
+    ${field('Сколько едет новая партия, дней', 'lead', s.supply?.lead ?? 30, 'от заказа до склада')}${field('На сколько дней продаж брать', 'cover', s.supply?.cover ?? 30, 'для подсказок по запасам')}
     <div class="acts"><button class="btn">Сохранить расчёт</button></div></form></section>
   <section><h2>Ограничения на смену цен</h2><form class="grid" data-form="limits" autocomplete="off">
     <label class="sw stop"><input type="checkbox" name="stop" ${L.stop ? 'checked' : ''}><span><strong>Стоп-кран.</strong> Пока включён, цены на Маркете не меняются вообще</span></label>
