@@ -3,7 +3,7 @@
 @font-face { font-family: Golos; font-weight: 400 900; font-display: swap; src: url(fonts/golos-text-latin-wght-normal.woff2) format('woff2'); unicode-range: U+0000-00FF, U+2000-206F, U+2122, U+2191, U+2193, U+2212, U+2215; }
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: #f2f5f6; --panel: #fff; --ink: #14212a; --soft: #566772; --line: #d8e0e4; --hover: #e8eef0;
   --pet: #0a6570; --pet-ink: #fff; --pet-soft: #dcecee;
   --good: #1f7d4d; --good-bg: #bfe3cd; --bad: #b93622; --bad-bg: #eeb3a7; --thin: #f5e0b4; --warn: #8a5a0b;
@@ -11,13 +11,12 @@
   --r: 8px; --side: 208px;
   font: 400 15px/1.5 Golos, system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #10181c; --panel: #18232a; --ink: #e8eff2; --soft: #9db0ba; --line: #2b3a43; --hover: #1f2d35;
-    --pet: #4fb7c2; --pet-ink: #06262a; --pet-soft: #17383d;
-    --good: #62c98f; --good-bg: #1f5b3c; --bad: #f08a77; --bad-bg: #74291d; --thin: #5b4719; --warn: #e2b25a;
-    --rival: #b49cf2; --note: #33290f; --note-bad: #3d1d17;
-  }
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --bg: #10181c; --panel: #18232a; --ink: #e8eff2; --soft: #9db0ba; --line: #2b3a43; --hover: #1f2d35;
+  --pet: #4fb7c2; --pet-ink: #06262a; --pet-soft: #17383d;
+  --good: #62c98f; --good-bg: #1f5b3c; --bad: #f08a77; --bad-bg: #74291d; --thin: #5b4719; --warn: #e2b25a;
+  --rival: #b49cf2; --note: #33290f; --note-bad: #3d1d17;
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -54,6 +53,8 @@ nav a:hover { background: var(--hover); color: var(--ink); }
 nav a[aria-current] { background: var(--pet-soft); color: var(--ink); font-weight: 580; }
 #badge { margin-left: auto; min-width: 21px; padding: 0 6px; border-radius: 11px; background: var(--pet); color: var(--pet-ink); font-size: 13px; text-align: center; font-weight: 600; }
 .foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-left: 10px; font-size: 13px; color: var(--soft); }
+#theme { position: absolute; z-index: 7; top: 14px; right: 12px; display: flex; align-items: center; gap: 11px; padding: 9px 10px; border: 0; border-radius: var(--r); background: none; font: inherit; color: var(--soft); cursor: pointer; } #theme:hover { background: var(--hover); color: var(--ink); }
+.in #theme { position: fixed; inset: auto auto 66px 12px; width: calc(var(--side) - 24px); }
 .head { margin-bottom: 20px; }
 .lead { color: var(--soft); margin-top: 6px; max-width: 80ch; }
 .lead a { color: inherit; }
@@ -186,6 +187,7 @@ dialog { border: 0; border-radius: 14px; padding: 0; width: min(560px, calc(100v
 @media (max-width: 1180px) { .row { grid-template-columns: minmax(150px, 1.4fr) minmax(110px, 1fr) 72px 76px 78px minmax(160px, 1fr); gap: 0 14px; } .row > :nth-child(6) { display: none; } }
 @media (max-width: 860px) {
   .in .side { inset: auto 0 0; width: auto; flex-direction: row; padding: 0; border: 0; border-top: 1px solid var(--line); z-index: 6; padding-bottom: env(safe-area-inset-bottom); }
+  #theme, .in #theme { position: absolute; inset: 10px 8px auto auto; width: auto; } #theme span { display: none; } .in .head h1 { padding-right: 44px; }
   .logo, .foot { display: none; } nav { grid-template-columns: repeat(6, minmax(0, 1fr)); width: 100%; gap: 0; } nav a { position: relative; flex-direction: column; gap: 2px; padding: 8px 0 7px; font-size: 11px; border-radius: 0; } nav a[aria-current] { background: none; color: var(--pet); } #badge { position: absolute; top: 4px; left: calc(50% + 6px); min-width: 17px; font-size: 11px; padding: 0 4px; line-height: 17px; }
   .in main { margin-left: 0; } main { padding: 18px 16px 150px; } h1 { font-size: 23px; }
   .cols, .kpis { grid-template-columns: minmax(0, 1fr); } .kpis, .kpis.n6 { grid-template-columns: 1fr 1fr; gap: 18px 20px; } .kpi strong, .kpis.n6 strong { font-size: 21px; }
@@ -203,4 +205,4 @@ dialog { border: 0; border-radius: 14px; padding: 0; width: min(560px, calc(100v
   .mini.cost th:nth-child(2), .mini.cost td:nth-child(2) { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
-@media print { .side, .cartbar, .tools { display: none !important; } .in main { margin: 0; } }
+@media print { #theme, .side, .cartbar, .tools { display: none !important; } .in main { margin: 0; } }
