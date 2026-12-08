@@ -184,3 +184,17 @@ test('файлы для ассистента: в CSV одинаковое чис
   assert.ok(!JSON.stringify(r).match(/NaN|undefined|Infinity/));
   near(r.overview['периоды']['30_дней']['итоги']['Прибыль, руб'], A.total(a, A.period('30', T)).profit, 1);
 });
+
+test('бренды: разное написание сводится, группы сходятся с итогом', () => {
+  const a = make({ products: [{ sku: 'a', brand: 'Lumika' }, { sku: 'b', brand: 'LUMIKA' }, { sku: 'c', brand: 'lumika ' }, { sku: 'd', brand: 'Lumika' }, { sku: 'e', brand: 'Quiet Home' }, { sku: 'f', brand: 'QuietHome' }, { sku: 'g' }], sale: () => f(2, 1000) });
+  const R = A.period('30', T), g = A.group(a, 'brand', R);
+  assert.deepEqual([...g.keys()].map((k) => k.toLowerCase().replace(' ', '')).sort(), ['lumika', 'quiethome', 'безбренда'].sort());
+  assert.equal(a.brands.get('b'), 'Lumika'); assert.equal(g.get('Lumika').ordered, 240);
+  near([...g.values()].reduce(A.add, A.zero()).profit, A.total(a, R).profit);
+  const v = { by: 'sku', q: '', brand: 'Lumika', sort: 'name', conds: [] };
+  assert.deepEqual(A.table(a, R, v).rows.map((r) => r.key).sort(), ['a', 'b', 'c', 'd']);
+  const t = A.table(a, R, { ...v, brand: '', by: 'brand' });
+  assert.equal(t.rows.find((r) => r.key === 'Lumika').t.s.n, 4); assert.equal(t.sum.s.n, 7);
+  const ai = A.aiAnalytics(a, 'x');
+  assert.equal(ai.overview['бренды_30_дней'].length, 3); assert.ok(ai.overview['категории_30_дней'][0]['категория']); assert.ok(ai.products.startsWith('sku,Название,Бренд,Категория'));
+});

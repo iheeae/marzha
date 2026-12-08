@@ -15,12 +15,25 @@ export const add = (t, x) => { for (const k of KEYS) t[k] += x[k]; return t; };
 const div = (a, b) => (b > 0 ? a / b : null);
 const pc = (a, b) => (b > 0 ? (a / b) * 100 : null);
 
+// ---------- бренды и категории ----------
+// Продавцы пишут один бренд по-разному: «Лумика» и «ЛУМИКА», «ТихийДом» и «Тихий Дом». Сводим к самому частому написанию.
+export const NO_BRAND = 'Без бренда', NO_CAT = 'Без категории';
+const brandKey = (s) => String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, '');
+export function brandNames(products) {
+  const seen = new Map();
+  for (const p of products) { const k = brandKey(p.brand); if (k) { const m = seen.get(k) || seen.set(k, new Map()).get(k), n = p.brand.trim(); m.set(n, (m.get(n) || 0) + 1); } }
+  const best = new Map([...seen].map(([k, m]) => [k, [...m].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? 1 : -1))[0][0]]));
+  return new Map(products.map((p) => [p.sku, best.get(brandKey(p.brand)) || NO_BRAND]));
+}
+export const catOf = (p) => p?.category || NO_CAT;
+
 // ---------- подготовка ----------
 // src: { rows (computeAll), sales, orders, hist, settings, batches, today }
 export function prepare(src) {
   const A = { ...src, sales: src.sales || {}, orders: src.orders || {}, hist: src.hist || {}, batches: src.batches || [], cache: new Map(), paces: new Map() };
   A.yday = addDays(A.today, -1);
   A.by = new Map(A.rows.map((r) => [r.p.sku, r]));
+  A.brands = brandNames(A.rows.map((r) => r.p));
   A.first = Object.keys(A.sales).sort()[0] || null;
   A.firstOrders = Object.keys(A.orders).sort()[0] || null;
   A.lastOrders = Object.keys(A.orders).sort().at(-1) || null;
@@ -155,14 +168,16 @@ export const canCompare = (A, p) => !!A.first && A.first <= p.prev.from;
 
 // ---------- группировка ----------
 const week = (d) => addDays(d, -((new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7));
-export const GROUPS = { sku: 'Товары', category: 'Категории', day: 'Дни', week: 'Недели', month: 'Месяцы' };
+export const GROUPS = { sku: 'Товары', brand: 'Бренды', category: 'Категории', day: 'Дни', week: 'Недели', month: 'Месяцы' };
 export const isTime = (g) => g === 'day' || g === 'week' || g === 'month';
 
+// к какой строке относится товар
+const bucket = (A, by, s) => (by === 'sku' ? s : by === 'brand' ? A.brands.get(s) || NO_BRAND : catOf(A.by.get(s)?.p));
 export function group(A, by, { from, to }, keep) {
   const out = new Map();
-  const key = { sku: (d, s) => s, category: (d, s) => A.by.get(s)?.p.category || 'Без категории', day: (d) => d, week, month: (d) => d.slice(0, 7), all: () => 'all' }[by];
+  const own = (d, s) => bucket(A, by, s), key = { sku: own, brand: own, category: own, day: (d) => d, week, month: (d) => d.slice(0, 7), all: () => 'all' }[by];
   const get = (k) => out.get(k) || out.set(k, zero()).get(k);
-  if (by === 'sku' || by === 'category') for (const [s, { p }] of A.by) if (!keep || keep(s)) get(key(null, p.sku));
+  if (key === own) for (const [s, { p }] of A.by) if (!keep || keep(s)) get(key(null, p.sku));
   for (const d of listDays(from, to)) {
     if (isTime(by)) get(key(d));
     for (const [s, t] of day(A, d)) if (!keep || keep(s)) add(get(key(d, s)), t);
@@ -231,12 +246,12 @@ export const METRICS = [
 export const metric = (id) => METRICS.find((m) => m.id === id);
 
 // ---------- таблица показателей ----------
-// view: { by, cols, q, category, abc, conds: [{ m, op, v }], sort, dir }
+// view: { by, cols, q, brand, category, abc, conds: [{ m, op, v }], sort, dir }
 export function table(A, range, view) {
   const abcs = abc(A, range), q = (view.q || '').trim().toLowerCase();
-  const keep = (s) => { const p = A.by.get(s)?.p; return (!q || `${p?.name || ''} ${s}`.toLowerCase().includes(q)) && (!view.category || (p?.category || 'Без категории') === view.category) && (!view.abc || (abcs.get(s) || 'C') === view.abc); };
+  const keep = (s) => { const p = A.by.get(s)?.p; return (!q || `${p?.name || ''} ${s}`.toLowerCase().includes(q)) && (!view.brand || A.brands.get(s) === view.brand) && (!view.category || catOf(p) === view.category) && (!view.abc || (abcs.get(s) || 'C') === view.abc); };
   const g = group(A, view.by, range, keep), prev = canCompare(A, range) && !isTime(view.by) ? group(A, view.by, range.prev, keep) : null;
-  const skusOf = (k) => (view.by === 'sku' ? [k] : [...A.by.keys()].filter((s) => keep(s) && (A.by.get(s).p.category || 'Без категории') === k));
+  const skusOf = (k) => (view.by === 'sku' ? [k] : [...A.by.keys()].filter((s) => keep(s) && bucket(A, view.by, s) === k));
   let rows = [...g].map(([key, t]) => {
     if (!isTime(view.by)) t.s = snapshot(A, skusOf(key));
     return { key, name: view.by === 'sku' ? A.by.get(key)?.p.name || key : key, abc: view.by === 'sku' ? abcs.get(key) : null, t, was: prev?.get(key) || null };
@@ -432,13 +447,13 @@ export function aiAnalytics(A, now) {
       'обновлено': now, 'история_продаж_с': A.first, 'история_цен_и_остатков_с': Object.keys(A.hist).sort()[0] || null,
       'периоды': { '7_дней': per('7'), '30_дней': per('30'), '90_дней': per('90') },
       'что_сделать': todo(A).map((x) => ({ 'вопрос': x.title, 'что_делать': x.text, 'цена_вопроса_руб_в_месяц': Math.round(x.sum) || null, sku: x.skus.slice(0, 50), 'всего_товаров': x.n })),
-      'категории_30_дней': table(A, R30, { by: 'category', sort: 'profit', conds: [] }).rows.map((r) => ({ 'категория': r.name, 'товаров': r.t.s.n, ...Object.fromEntries(['profit', 'rev', 'margin', 'roi', 'ordered', 'buyout', 'drr', 'frozen'].map((id) => [head(metric(id)), round(metric(id).get(r.t), metric(id).f)])) })),
+      ...Object.fromEntries([['бренды_30_дней', 'brand', 'бренд'], ['категории_30_дней', 'category', 'категория']].map(([k, by, n]) => [k, table(A, R30, { by, sort: 'profit', conds: [] }).rows.map((r) => ({ [n]: r.name, 'товаров': r.t.s.n, ...Object.fromEntries(['profit', 'rev', 'margin', 'roi', 'ordered', 'buyout', 'drr', 'frozen'].map((id) => [head(metric(id)), round(metric(id).get(r.t), metric(id).f)])) }))])),
       'закупки': paybacks(A).map((b) => ({ 'партия': b.name || b.id, 'пришла': b.at, 'в_пути': b.waiting, 'вложено_руб': Math.round(b.invested), 'штук': b.qty, 'продано': Math.round(b.sold), 'вернулось_руб': Math.round(b.back), 'итог_если_продать_остаток_руб': round(b.end), 'дней_до_окупаемости': b.days ?? null, 'грубая_оценка': !!b.rough })),
       'смены_цен': priceMoves(A).slice(0, 60).map((x) => ({ sku: x.sku, 'день': x.day, 'было': x.from, 'стало': x.to, 'дней_сравнения': x.days, 'заказов_в_день_до': round(x.before?.perDay, 'n1'), 'заказов_в_день_после': round(x.after?.perDay, 'n1'), 'заказы_остального_магазина_изменились_на_%': round(x.shop, 'pct'), 'прибыль_в_день_изменилась_на_руб': round(x.gain), 'вывод': MOVES[x.state][0], 'разница_в_заказах_может_быть_случайной': x.noise ?? null })),
     },
     products: csv([
-      ['sku', 'Название', 'Категория', 'Класс ABC', ...m30.map(head), 'Прибыль за прошлые 30 дней, руб', 'Заказали за прошлые 30 дней, шт.', 'Запас', 'Едет, шт.', 'Заказать до', 'Сколько заказать, шт.', 'Реклама: вывод', 'Слабое место воронки'],
-      ...goods.rows.map((r) => { const s = st.get(r.key); return [r.key, r.name, A.by.get(r.key)?.p.category || '', abcs.get(r.key) || '', ...m30.map((m) => round(m.get(r.t), m.f)), r.was ? round(metric('profit').get(r.was)) : null, r.was?.ordered ?? null, s ? STOCK[s.state][0] : '', s?.coming || 0, s?.orderBy || '', s?.need || 0, ad.has(r.key) ? ADS[ad.get(r.key).state][0] : '', weak.get(r.key)?.title || '']; }),
+      ['sku', 'Название', 'Бренд', 'Категория', 'Класс ABC', ...m30.map(head), 'Прибыль за прошлые 30 дней, руб', 'Заказали за прошлые 30 дней, шт.', 'Запас', 'Едет, шт.', 'Заказать до', 'Сколько заказать, шт.', 'Реклама: вывод', 'Слабое место воронки'],
+      ...goods.rows.map((r) => { const s = st.get(r.key); return [r.key, r.name, A.brands.get(r.key), A.by.get(r.key)?.p.category || '', abcs.get(r.key) || '', ...m30.map((m) => round(m.get(r.t), m.f)), r.was ? round(metric('profit').get(r.was)) : null, r.was?.ordered ?? null, s ? STOCK[s.state][0] : '', s?.coming || 0, s?.orderBy || '', s?.need || 0, ad.has(r.key) ? ADS[ad.get(r.key).state][0] : '', weak.get(r.key)?.title || '']; }),
     ]),
     days: csv([['День', ...time.map(head), 'Из прибыли ещё в пути, руб'], ...days.map(([d, t]) => [d, ...time.map((m) => round(m.get(t), m.f)), Math.round(t.laterProfit)])]),
   };

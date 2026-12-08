@@ -54,6 +54,7 @@ const LIST = [
   ['Роллер от шерсти, 3 рулона', G, 1.3, 0.2, 590, 1.1, 2.6, 4, 290, {}],
   ['Увлажнитель «Кот», пробная партия', W, 13.5, 0.6, 2190, 0.9, 0.35, 6, 71, { trial: true }],
 ];
+const BRANDS = { [L]: ['Лумика', 'ЛУМИКА', 'Вечер'], [H]: ['Опора'], [E]: ['Вольтик', 'Вольтик', 'Опора'], [K]: ['Тихая кухня'], [M]: ['Тихая кухня', 'Полдень'], [D]: ['Порядок'], [B]: ['Полдень', 'Тропа'], [G]: ['Порядок', 'Гладко'], [W]: ['Лумика', 'Вечер', ''] }; // выдуманные, у одного разное написание
 const SHOPS = ['Дом и свет', 'Полка', 'Быстрый склад', 'Мастер цен', 'Уютный угол'];
 const fees = (w) => [
   { type: 'FEE', kind: 'pct', value: 16, variants: 1 },
@@ -101,7 +102,7 @@ function build() {
     if (i % 4 === 1) promos.push({ id: 'p2', name: 'Выходные на Маркете', to: addDays(T, 4), in: false, max: r10(price * 0.93), price: null });
     const s30 = sum(N - 30, N);
     products.push({
-      sku, name, category, categoryId: 1000 + cats.indexOf(category), price, old: i % 3 ? null : r10(price * 1.35), minPromo: o.minPromo || null, stock,
+      sku, name, brand: BRANDS[category][i % BRANDS[category].length] || null, category, categoryId: 1000 + cats.indexOf(category), price, old: i % 3 ? null : r10(price * 1.35), minPromo: o.minPromo || null, stock,
       url: null, dims: { length: 22, width: 14, height: 8, weight }, fees: i % 5 === 4 ? { FBS: F, FBY: F.filter((f) => f.type !== 'SORTING').map((f) => (f.type === 'MIDDLE_MILE' ? { ...f, value: f.value + 12 } : f)) } : { FBS: F },
       comp: rival ? { market: rival, marketShop: SHOPS[i % SHOPS.length], marketIsUs: !!o.us, outside: Math.round(rival * 1.03), outsideName: 'другая площадка', lowest: rival } : {},
       green: Math.round(price * (k ? Math.min(1.05, k + 0.01) : 0.97)), red: Math.round(price * 1.1), quarantine: !!o.quarantine,
