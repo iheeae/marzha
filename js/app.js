@@ -5,6 +5,7 @@ import * as AV from './aviews.js';
 import { hover, hoverMap } from './charts.js';
 import { Demo } from './demo.js';
 import { ApiError } from './gh.js';
+import { inStock, remember, saved } from './instock.js';
 import { place } from './ruler.js';
 import { Live, newId } from './store.js';
 import { $, $$, addDays, ask, closeSheet, date, n0, openSheet, plural, rub, toast, today } from './ui.js';
@@ -12,14 +13,15 @@ import * as vault from './vault.js';
 import * as V from './views.js';
 import { makeXlsx } from './xlsx.js';
 
-const S = { db: null, rows: [], by: new Map(), cart: new Map(), filter: 'all', q: '', sort: 'level', limit: 60, period: 'weeks', trial: null, batch: null, rateNote: {}, tips: {}, an: null, range: AN.period('30', today()), custom: null, view: AV.clean(AV.PRESETS[0][2]), viewId: 'profit', demo: false, conn: null, busy: false };
+const S = { db: null, rows: [], by: new Map(), cart: new Map(), filter: 'all', q: '', brand: '', cat: '', sort: 'level', limit: 60, period: 'weeks', trial: null, batch: null, rateNote: {}, tips: {}, an: null, full: null, live: saved(), range: AN.period('30', today()), custom: null, view: AV.clean(AV.PRESETS[0][2]), viewId: 'profit', demo: false, conn: null, busy: false };
 let store = null;
 
 // ---------- загрузка ----------
 function recompute() {
   S.rows = computeAll(S.db.products, { settings: S.db.settings, batches: S.db.batches });
   S.by = new Map(S.rows.map((r) => [r.p.sku, r]));
-  S.an = AN.prepare({ rows: S.rows, sales: S.db.sales, orders: S.db.orders, hist: S.db.hist, settings: S.db.settings, batches: S.db.batches, today: today() });
+  S.full = AN.prepare({ rows: S.rows, sales: S.db.sales, orders: S.db.orders, hist: S.db.hist, settings: S.db.settings, batches: S.db.batches, today: today() });
+  S.an = S.live ? inStock(S.full) : S.full;
   S.range = AN.period(S.range.id, today(), S.custom);
 }
 
@@ -428,6 +430,16 @@ document.addEventListener('input', (e) => {
 
 document.addEventListener('change', (e) => {
   const t = e.target, d = t.dataset, b = S.batch;
+  if (d.in === 'live') {
+    S.live = t.checked;
+    remember(S.live);
+    S.an = S.live ? inStock(S.full) : S.full;
+    if (S.live && S.filter === 'zero') S.filter = 'all';
+    S.limit = 60;
+    draw({ keep: true });
+    $('[data-in=live]')?.focus({ preventScroll: true });
+    return;
+  }
   if (d.view && d.view !== 'q') {
     S.view[d.view] = t.value;
     if (d.view === 'chart') return retable();
@@ -436,6 +448,7 @@ document.addEventListener('change', (e) => {
     return draw({ keep: true });
   }
   if (d.cond != null && d.k !== 'v') { S.view.conds[d.cond][d.k] = t.value; retable(); return; }
+  if (d.in === 'brand' || d.in === 'cat') { S[d.in] = t.value; S.limit = 60; draw({ keep: true }); $(`[data-in=${d.in}]`)?.focus({ preventScroll: true }); return; }
   if (d.in === 'sort') { S.sort = t.value; relist(); return; }
   if (/^(boost|shows|loss)Mode$/.test(t.name)) { t.closest('.f').nextElementSibling.hidden = t.value !== 'manual'; return; }
   if (!b || !t.closest('form[data-form=batch]')) return;
@@ -446,7 +459,7 @@ addEventListener('hashchange', () => {
   S.trial = null;
   S.limit = 60;
   const [page, arg] = route();
-  if (page === 'goods' && arg && V.FILTERS.some((f) => f[0] === arg)) S.filter = arg; // ссылка из «Что сделать»
+  if (page === 'goods' && arg && V.FILTERS.some((f) => f[0] === arg)) { S.filter = arg; S.brand = S.cat = ''; } // ссылка из «Что сделать»
   closeSheet();
   draw();
 });

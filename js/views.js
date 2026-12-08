@@ -1,7 +1,9 @@
 // Экраны. Функции только строят разметку из состояния S, ничего не меняют.
 import { batchCost, batchErrors, breakdown, checkChange, minPrice, parseProposal, promoVerdict, rival, step, DEFAULT_SETTINGS } from './core.js';
 import { chart } from './charts.js';
-import { payback, productStats, width } from './aviews.js';
+import { liveBox, payback, productStats, width } from './aviews.js';
+import { catOf } from './analytics.js';
+import { has } from './instock.js';
 import { ruler } from './ruler.js';
 import { addDays, date, esc, icon, n0, ok, pct, plural, rub, rub2, today, when } from './ui.js';
 
@@ -13,22 +15,34 @@ export const FILTERS = [
   ['zero', 'Нет в наличии', (r) => !r.p.stock],
   ['fine', 'В порядке', (r) => r.a.level === 0],
 ];
-const SORTS = [['level', 'Сначала важное'], ['sales', 'По продажам'], ['profit', 'По прибыли с продажи'], ['name', 'По названию']];
+const SORTS = [['level', 'Сначала важное'], ['sales', 'По продажам'], ['profit', 'По прибыли с продажи'], ['brand', 'По бренду'], ['category', 'По категории'], ['name', 'По названию']];
+const ru = (a, b) => a.localeCompare(b, 'ru', { sensitivity: 'base' });
 const MODEL = { FBS: 'FBS', FBY: 'FBY', DBS: 'DBS' };
 
 const empty = (title, text, btn = '') => `<div class="empty-box"><h2>${title}</h2><p>${text}</p>${btn}</div>`;
 const profitCls = (r) => (!r.c.now ? '' : r.c.now.profit < 0 ? 'bad' : r.c.min != null && r.p.price < r.c.min ? 'warn' : 'good');
 
 // ---------- товары ----------
+const brandOf = (S, r) => S.full.brands.get(r.p.sku), stocked = (S) => (S.live ? S.rows.filter(has) : S.rows);
+const shown = (S) => stocked(S).filter((r) => (!S.brand || brandOf(S, r) === S.brand) && (!S.cat || catOf(r.p) === S.cat));
+// Список для отбора. Числа считаются с учётом второго отбора, чтобы не выбрать пустое.
+function choose(S, id, all, f, other) {
+  const n = new Map();
+  for (const r of stocked(S).filter(other)) n.set(f(r), (n.get(f(r)) || 0) + 1);
+  if (S[id] && !n.has(S[id])) n.set(S[id], 0);
+  return `<select data-in="${id}" aria-label="${all}"><option value="">${all}</option>${[...n].sort((a, b) => ru(a[0], b[0])).map(([x, k]) => `<option value="${esc(x)}" ${S[id] === x ? 'selected' : ''}>${esc(x)} (${k})</option>`).join('')}</select>`;
+}
 export function products(S) {
   if (!S.rows.length) return empty('Товаров пока нет', 'Сборщик ещё не принёс каталог. Запустите сбор на GitHub: репа с данными, вкладка Actions, «Сбор данных Маркета», Run workflow.', '<a class="btn" href="#/settings">Проверить состояние</a>');
-  const hot = S.rows.filter(FILTERS[1][2]).length, up = S.rows.filter(FILTERS[2][2]).length, nc = S.rows.filter(FILTERS[3][2]).length;
+  const all = shown(S), off = S.rows.length - stocked(S).length, hot = all.filter(FILTERS[1][2]).length, up = all.filter(FILTERS[2][2]).length, nc = all.filter(FILTERS[3][2]).length;
   const line = [hot && `<a href="#" data-act="filter" data-v="hot"><strong class="bad">${hot}</strong> ${plural(hot, 'товар продаётся', 'товара продаются', 'товаров продаются')} дешевле минимума</a>`, up && `<a href="#" data-act="filter" data-v="do">у <strong>${up}</strong> цену можно улучшить</a>`, nc && `<a href="#" data-act="filter" data-v="cost">у <strong>${nc}</strong> нет себестоимости</a>`].filter(Boolean);
   return `<header class="head"><h1>Товары</h1><p class="lead">${line.length ? line.join(', ') : 'Все цены в порядке'}.</p></header>
   <div class="tools">
-    <div class="chips" role="group" aria-label="Показать">${FILTERS.map(([id, n, f]) => `<button class="chip" data-act="filter" data-v="${id}" aria-pressed="${S.filter === id}">${n} <span>${S.rows.filter(f).length}</span></button>`).join('')}</div>
+    <div class="chips" role="group" aria-label="Показать">${FILTERS.filter((x) => !S.live || x[0] !== 'zero').map(([id, n, f]) => `<button class="chip" data-act="filter" data-v="${id}" aria-pressed="${S.filter === id}">${n} <span>${all.filter(f).length}</span></button>`).join('')}</div>
     <label class="search">${icon('search')}<input type="search" data-in="q" value="${esc(S.q)}" placeholder="Название или SKU" aria-label="Поиск товара"></label>
+    ${choose(S, 'brand', 'Все бренды', (r) => brandOf(S, r), (r) => !S.cat || catOf(r.p) === S.cat)}${choose(S, 'cat', 'Все категории', (r) => catOf(r.p), (r) => !S.brand || brandOf(S, r) === S.brand)}
     <select data-in="sort" aria-label="Порядок">${SORTS.map(([v, n]) => `<option value="${v}" ${S.sort === v ? 'selected' : ''}>${n}</option>`).join('')}</select>
+    ${liveBox(S)}${off ? `<span class="quiet">скрыто ${off}</span>` : ''}
   </div>
   <div class="key" aria-hidden="true"><span class="k loss">убыток</span><span class="k thin">прибыль меньше цели</span><span class="k good">цель выполнена</span><span class="k price">ваша цена</span><span class="k rival">конкурент</span></div>
   <div id="plist">${plist(S)}</div>`;
@@ -41,15 +55,20 @@ export function pick(S) {
     sales: (a, b) => (b.p.s30?.ordered || 0) - (a.p.s30?.ordered || 0),
     profit: (a, b) => (b.c.now?.profit ?? -1e9) - (a.c.now?.profit ?? -1e9),
     name: (a, b) => a.p.name.localeCompare(b.p.name, 'ru'),
-  }[S.sort];
-  return S.rows.filter((r) => f(r) && (!q || `${r.p.name} ${r.p.sku}`.toLowerCase().includes(q))).sort(by);
+  }, sales = by.sales;
+  by.brand = (a, b) => ru(brandOf(S, a), brandOf(S, b)) || sales(a, b);
+  by.category = (a, b) => ru(catOf(a.p), catOf(b.p)) || sales(a, b);
+  return shown(S).filter((r) => f(r) && (!q || `${r.p.name} ${r.p.sku} ${r.p.brand || ''}`.toLowerCase().includes(q))).sort(by[S.sort]);
 }
 
 export function plist(S) {
   const list = pick(S);
   if (!list.length) return '<p class="quiet pad">Под этот отбор ничего не подошло.</p>';
+  // при сортировке по бренду и категории список разбит заголовками
+  const g = { brand: (r) => brandOf(S, r), category: (r) => catOf(r.p) }[S.sort], sizes = new Map();
+  if (g) for (const r of list) sizes.set(g(r), (sizes.get(g(r)) || 0) + 1);
   const head = '<div class="row th" role="row"><span role="columnheader">Товар</span><span role="columnheader">Где стоит цена</span><span role="columnheader" class="num">Цена</span><span role="columnheader" class="num">Минимум</span><span role="columnheader" class="num">Прибыль</span><span role="columnheader" class="num">Продажи, 30 дн.</span><span role="columnheader">Совет</span></div>';
-  return `<div class="table" role="table" aria-label="Товары">${head}${list.slice(0, S.limit).map((r) => prow(S, r)).join('')}</div>${list.length > S.limit ? `<button class="btn ghost more" data-act="more">Показать ещё ${Math.min(60, list.length - S.limit)}</button>` : ''}`;
+  return `<div class="table" role="table" aria-label="Товары">${head}${list.slice(0, S.limit).map((r, i, l) => (g && (!i || g(l[i - 1]) !== g(r)) ? `<div class="grp" role="row"><span role="cell"><strong>${esc(g(r))}</strong> ${sizes.get(g(r))}</span></div>` : '') + prow(S, r)).join('')}</div>${list.length > S.limit ? `<button class="btn ghost more" data-act="more">Показать ещё ${Math.min(60, list.length - S.limit)}</button>` : ''}`;
 }
 
 function prow(S, r) {
