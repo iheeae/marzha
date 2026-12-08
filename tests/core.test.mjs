@@ -180,3 +180,10 @@ test('цена в ноль: на рубль ниже уже убыток', () =>
   assert.ok(C.breakdown(c.zero - 1, 1000, c.fees, c.terms).profit < 0);
   assert.ok(c.zero > 1000 && c.zero < c.min);
 });
+
+test('партия в пути не меняет себестоимость, пока не придёт', () => {
+  const b = (date, price, arrives) => ({ id: date, date, arrives, cur: 'RUB', rates: {}, items: [{ sku: 'A', qty: 10, price }], expenses: [] });
+  const at = (today, batches) => C.costOf('A', { batches, today }).value;
+  const l = [b('2026-10-01', 300), b('2026-11-01', 500, '2026-12-20')];
+  assert.equal(at('2026-12-08', l), 300); assert.equal(at('2026-12-20', l), 500); assert.equal(at('2026-12-08', [l[1]]), 500, 'других партий нет');
+});
